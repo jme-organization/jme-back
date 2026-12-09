@@ -1,0 +1,34 @@
+{ <cr>|backplane<K>|frameid/slotid<S><Length 1-15> }:
+
+  Command:
+          display version 
+
+  VERSION : MA5600V800R018C00
+  PATCH   : SPH102
+  PRODUCT : MA5680T
+
+  Active Mainboard Running Area Information: 
+  --------------------------------------------------
+  Current Program Area : Area B 
+  Current Data Area : Area A 
+
+  Program Area A Version : MA5600V800R018C00 
+  Program Area B Version : MA5600V800R018C00 
+
+  Data Area A Version : MA5600V800R018C00 
+  Data Area B Version : MA5600V800R018C00 
+  --------------------------------------------------
+
+  Standby Mainboard Running Area Information: 
+  --------------------------------------------------
+  Current Program Area : Area B 
+  Current Data Area : Area A 
+
+  Program Area A Version : MA5600V800R018C00 
+                                       Program Area B Version : MA5600V800R018C00 
+
+  Data Area A Version : MA5600V800R018C00 
+  Data Area B Version : MA5600V800R018C00 
+  --------------------------------------------------
+
+  Uptime is 579 day(s), 5 hour(s), 2 minute(s), 17 second(s)

@@ -1,0 +1,6 @@
+# Modelo. Na VPS, trocar pelo dominio publico da API (ex.: <ip-da-vps>.nip.io ou api.seudominio.com.br).
+# O deploy (.github/workflows/deploy.yml) le o dominio da primeira linha de site deste arquivo
+# em /opt/jme-deploy/Caddyfile para o teste de fumaca.
+api.exemplo.com.br {
+    reverse_proxy app:3001
+}

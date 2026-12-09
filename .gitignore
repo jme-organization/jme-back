@@ -1,0 +1,17 @@
+node_modules/
+.env
+.wwebjs_auth/
+.wwebjs_cache/
+*.zip
+firebasekey.json
+coverage/
+
+# Documentacao interna (planos, estado, historico, auditoria) mora fora deste repo
+.specs/
+docs/security-audit/
+
+# Configuracao local de assistentes de codigo
+.claude/settings.local.json
+.openclaude/
+CLAUDE.local.md
+AGENTS.local.md

@@ -1,0 +1,254 @@
+  Command:
+          display alarm active all 
+
+  ALARM 1390967 FAULT WARNING 0x2e112002 SERVICE QUALITY 2026-12-06 04:58:05+
+08:00
+  ALARM NAME  : The loss of GEM channel delineation (LCDGi) occurs
+  SRVEFF      : SA
+  PARAMETERS  : FrameID: 0, SlotID: 7, PortID: 3, ONT ID: 100
+  DESCRIPTION : Several consecutive GEM frames can not be delimited because 
+                of HEC errors,the ONT goes offline
+  CAUSE       : (1) The quality of the optical path is poor
+                (2) The ONT is faulty
+  ADVICE      : (1) Check the fiber connection, ensure that the optical fiber
+                is connected correctly and securely
+                (2) Clean the fiber connector
+                (3) Replace the fiber if the optical fiber is aged, bent, or 
+                damaged
+                (4) Reset or replace the ONT
+  --- END
+
+  ALARM 1390966 FAULT WARNING 0x2e112002 SERVICE QUALITY 2026-12-06 04:57:38+
+08:00
+  ALARM NAME  : The loss of GEM channel delineation (LCDGi) occurs
+  SRVEFF      : SA
+  PARAMETERS  : FrameID: 0, SlotID: 7, PortID: 2, ONT ID: 32
+
+                                       DESCRIPTION : Several consecutive GEM frames can not be delimited because 
+                of HEC errors,the ONT goes offline
+  CAUSE       : (1) The quality of the optical path is poor
+                (2) The ONT is faulty
+  ADVICE      : (1) Check the fiber connection, ensure that the optical fiber
+                is connected correctly and securely
+                (2) Clean the fiber connector
+                (3) Replace the fiber if the optical fiber is aged, bent, or 
+                damaged
+                (4) Reset or replace the ONT
+  --- END
+
+  ALARM 1390933 FAULT WARNING 0x2e112002 SERVICE QUALITY 2026-12-06 03:49:04+
+08:00
+  ALARM NAME  : The loss of GEM channel delineation (LCDGi) occurs
+  SRVEFF      : SA
+  PARAMETERS  : FrameID: 0, SlotID: 7, PortID: 8, ONT ID: 20
+  DESCRIPTION : Several consecutive GEM frames can not be delimited because 
+                of HEC errors,the ONT goes offline
+  CAUSE       : (1) The quality of the optical path is poor
+                (2) The ONT is faulty
+  ADVICE      : (1) Check the fiber connection, ensure that the optical fiber
+                is connected correctly and securely
+                (2) Clean the fiber connector
+
+                                                     (3) Replace the fiber if the optical fiber is aged, bent, or 
+                damaged
+                (4) Reset or replace the ONT
+  --- END
+
+  ALARM 1390932 FAULT WARNING 0x2e112002 SERVICE QUALITY 2026-12-06 03:34:34+
+08:00
+  ALARM NAME  : The loss of GEM channel delineation (LCDGi) occurs
+  SRVEFF      : SA
+  PARAMETERS  : FrameID: 0, SlotID: 7, PortID: 2, ONT ID: 69
+  DESCRIPTION : Several consecutive GEM frames can not be delimited because 
+                of HEC errors,the ONT goes offline
+  CAUSE       : (1) The quality of the optical path is poor
+                (2) The ONT is faulty
+  ADVICE      : (1) Check the fiber connection, ensure that the optical fiber
+                is connected correctly and securely
+                (2) Clean the fiber connector
+                (3) Replace the fiber if the optical fiber is aged, bent, or 
+                damaged
+                (4) Reset or replace the ONT
+  --- END
+
+  ALARM 1390931 FAULT WARNING 0x2e112007 SERVICE QUALITY 2026-12-06 03:31:52+
+08:00
+
+                                       ALARM NAME  : The distribute fiber is broken or the OLT cannot receive 
+                expected optical signals from the ONT(LOSi/LOBi)
+  SRVEFF      : SA
+  PARAMETERS  : FrameID: 0, SlotID: 7, PortID: 4, ONT ID: 26, Equipment ID: 
+                R1v2
+  DESCRIPTION : The OLT cannot receive expected optical signals from the ONT 
+                in four consecutive frames
+  CAUSE       : (1) The fiber is broken
+                (2) The quality of the optical path is poor
+                (3) The ONT hardware fails
+  ADVICE      : (1) Check tributary optical fiber connection and backbone 
+                optical fiber orderly, clean the fiber connector and replace 
+                the fiber if necessary
+                (2) Ensure that the optical attenuation of the optical path is                  normal
+                (3) Reset the ONT or replace the ONT
+  --- END
+
+  ALARM 1390900 FAULT WARNING 0x2e112002 SERVICE QUALITY 2026-12-06 01:47:03+
+08:00
+  ALARM NAME  : The loss of GEM channel delineation (LCDGi) occurs
+  SRVEFF      : SA
+  PARAMETERS  : FrameID: 0, SlotID: 7, PortID: 4, ONT ID: 39
+  DESCRIPTION : Several consecutive GEM frames can not be delimited because 
+
+                                                     of HEC errors,the ONT goes offline
+  CAUSE       : (1) The quality of the optical path is poor
+                (2) The ONT is faulty
+  ADVICE      : (1) Check the fiber connection, ensure that the optical fiber
+                is connected correctly and securely
+                (2) Clean the fiber connector
+                (3) Replace the fiber if the optical fiber is aged, bent, or 
+                damaged
+                (4) Reset or replace the ONT
+  --- END
+
+  ALARM 1390878 FAULT WARNING 0x2e112002 SERVICE QUALITY 2026-12-06 00:14:00+
+08:00
+  ALARM NAME  : The loss of GEM channel delineation (LCDGi) occurs
+  SRVEFF      : SA
+  PARAMETERS  : FrameID: 0, SlotID: 7, PortID: 5, ONT ID: 6
+  DESCRIPTION : Several consecutive GEM frames can not be delimited because 
+                of HEC errors,the ONT goes offline
+  CAUSE       : (1) The quality of the optical path is poor
+                (2) The ONT is faulty
+  ADVICE      : (1) Check the fiber connection, ensure that the optical fiber
+                is connected correctly and securely
+                (2) Clean the fiber connector
+                (3) Replace the fiber if the optical fiber is aged, bent, or 
+
+                                                     damaged
+                (4) Reset or replace the ONT
+  --- END
+
+  ALARM 1390675 FAULT WARNING 0x2e112002 SERVICE QUALITY 2026-12-05 13:35:40+
+08:00
+  ALARM NAME  : The loss of GEM channel delineation (LCDGi) occurs
+  SRVEFF      : SA
+  PARAMETERS  : FrameID: 0, SlotID: 7, PortID: 4, ONT ID: 62
+  DESCRIPTION : Several consecutive GEM frames can not be delimited because 
+                of HEC errors,the ONT goes offline
+  CAUSE       : (1) The quality of the optical path is poor
+                (2) The ONT is faulty
+  ADVICE      : (1) Check the fiber connection, ensure that the optical fiber
+                is connected correctly and securely
+                (2) Clean the fiber connector
+                (3) Replace the fiber if the optical fiber is aged, bent, or 
+                damaged
+                (4) Reset or replace the ONT
+  --- END
+
+  ALARM 1260275 FAULT MAJOR 0x2e11a001 SERVICE QUALITY 2025-11-25 23:12:32+08:00
+  ALARM NAME  : The feeder fiber is broken or OLT can not receive any 
+                expected optical signals(LOS)
+  SRVEFF      : SA
+  PARAMETERS  : FrameID: 0, SlotID: 7, PortID: 15, The number of affected 
+                ONTs: 1, The number of DGi ONTs: 0
+  DESCRIPTION : The OLT cannot receive expected optical signals in four 
+                consecutive frames
+  CAUSE       : (1) The fiber is broken
+                (2) The quality of the optical path is poor
+                (3) The laser of the PON port is closed
+                (4) No ONT has been on line at this port
+  ADVICE      : (1) Check feeder fiber connection and distribute fiber 
+                orderly
+                (2) Clean the fiber connector and replace the fiber if 
+                necessary
+                (3) Turn on the laser on the PON port
+                (4) Ensure that some ONTs have been connected to the PON port
+  --- END
+
+
+  ALARM 1285323 FAULT WARNING 0x2e11999c SERVICE QUALITY 2026-02-08 00:33:47+
+08:00
+  ALARM NAME  : One or more ONTs under this port failed in ranging
+
+                                       SRVEFF      : SA
+  PARAMETERS  : FrameID: 0, SlotID: 7, PortID: 8
+  DESCRIPTION : One or more ONTs under this port failed in ranging and cannot
+                go online
+  CAUSE       : (1) The quality of the optical path is poor
+                (2) The ONT is faulty
+  ADVICE      : (1) Check the fiber connection, ensure that the optical fiber
+                is connected correctly and securely
+                (2) Clean the fiber connector
+                (3) Replace the fiber if the optical fiber is aged, bent, or 
+                damaged
+                (4) Reset or replace the ONT
+  --- END
+
+  ALARM 1358715 FAULT WARNING 0x2e21a102 PROCESS ERROR 2026-08-27 23:43:17+08:00
+  ALARM NAME  : The GPON ONT configuration recovery fails
+  SRVEFF      : SA
+  PARAMETERS  : FrameID: 0, SlotID: 7, PortID: 7, ONT ID: 11
+  DESCRIPTION : The GPON ONT configuration recovery fails and some services 
+
+                                                     are affected
+  CAUSE       : (1) The current configuration is beyond the actual 
+                capabilities of the ONT
+                (2) The software of ONT is faulty
+  ADVICE      : (1) Check the current configuration, and modify the 
+                configuration to match the actual capabilities of the ONT
+                (2) Reset the ONT manually or re-register the ONT
+  --- END
+
+                                       ALARM 1386485 FAULT WARNING 0x2e112007 SERVICE QUALITY 2026-11-23 19:53:15+
+08:00
+  ALARM NAME  : The distribute fiber is broken or the OLT cannot receive 
+                expected optical signals from the ONT(LOSi/LOBi)
+  SRVEFF      : SA
+  PARAMETERS  : FrameID: 0, SlotID: 7, PortID: 2, ONT ID: 93, Equipment ID: 
+                F663NV3a
+  DESCRIPTION : The OLT cannot receive expected optical signals from the ONT 
+                in four consecutive frames
+  CAUSE       : (1) The fiber is broken
+                (2) The quality of the optical path is poor
+                (3) The ONT hardware fails
+  ADVICE      : (1) Check tributary optical fiber connection and backbone 
+                optical fiber orderly, clean the fiber connector and replace 
+                the fiber if necessary
+                (2) Ensure that the optical attenuation of the optical path is                  normal
+                (3) Reset the ONT or replace the ONT
+  --- END
+
+
+  ALARM 1390598 FAULT MINOR 0x2e11a00b SERVICE QUALITY 2026-12-05 08:10:51+08:00
+  ALARM NAME  : The dying-gasp of GPON ONTi (DGi) is generated
+  SRVEFF      : SA
+
+                                       PARAMETERS  : FrameID: 0, SlotID: 7, PortID: 2, ONT ID: 86, Equipment ID: 
+                R1v2
+  DESCRIPTION : The ONT is power off
+  CAUSE       : The power supply of the ONT is abnormal
+  ADVICE      : Check the power supply of the ONT and ensure that the power 
+                supply works in the normal state
+  --- END
+
+  ALARM 1390594 FAULT MINOR 0x2e11a00b SERVICE QUALITY 2026-12-05 07:52:33+08:00
+  ALARM NAME  : The dying-gasp of GPON ONTi (DGi) is generated
+  SRVEFF      : SA
+  PARAMETERS  : FrameID: 0, SlotID: 7, PortID: 7, ONT ID: 10, Equipment ID: 
+                F663NV3a
+  DESCRIPTION : The ONT is power off
+  CAUSE       : The power supply of the ONT is abnormal
+  ADVICE      : Check the power supply of the ONT and ensure that the power 
+                supply works in the normal state
+  --- END
+
+  ALARM 1389734 FAULT MINOR 0x2e11a00b SERVICE QUALITY 2026-12-03 17:49:07+08:00
+  ALARM NAME  : The dying-gasp of GPON ONTi (DGi) is generated
+  SRVEFF      : SA
+  PARAMETERS  : FrameID: 0, SlotID: 7, PortID: 8, ONT ID: 1, Equipment ID: 
+                EG8010H
+  DESCRIPTION : The ONT is power off
+  CAUSE       : The power supply of the ONT is abnormal
+  ADVICE      : Check the power supply of the ONT and ensure that the power 
+                supply works in the normal state
+  --- END
+

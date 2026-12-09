@@ -1,0 +1,32 @@
+  -----------------------------------------------------------------------------
+  ONU NNI port ID                        : -
+  Module type                            : -
+  Module sub-type                        : -
+  Used type                              : -
+  Encapsulation Type                     : -
+  Optical power precision(dBm)           : -
+  Vendor name                            : -
+  Vendor rev                             : -
+  Vendor PN                              : -
+  Vendor SN                              : -
+  Date Code                              : -
+  Rx optical power(dBm)                  : -30.70
+  Rx power current warning threshold(dBm): [-,-]
+  Rx power current alarm threshold(dBm)  : [-,-]
+  Tx optical power(dBm)                  : 2.70
+  Tx power current warning threshold(dBm): [-,-]
+  Tx power current alarm threshold(dBm)  : [-,-]
+  Laser bias current(mA)                 : 16
+  Tx bias current warning threshold(mA)  : [-,-]
+  Tx bias current alarm threshold(mA)    : [-,-]
+  Temperature(C)                         : 48
+  Temperature warning threshold(C)       : [-,-]
+
+                                       Temperature alarm threshold(C)         : [-,-]
+  Voltage(V)                             : 3.260
+  Supply voltage warning threshold(V)    : [-,-]
+  Supply voltage alarm threshold(V)      : [-,-]
+  OLT Rx ONT optical power(dBm)          : -31.55
+  CATV Rx optical power(dBm)             : -
+  CATV Rx power alarm threshold(dBm)     : [-,-]
+  -----------------------------------------------------------------------------

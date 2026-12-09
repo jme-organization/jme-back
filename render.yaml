@@ -1,0 +1,9 @@
+services:
+  - type: web
+    name: jme-bot-backend
+    runtime: node
+    repo: https://github.com/jme-organization/jme-back
+    branch: main
+    buildCommand: npm install
+    startCommand: node index.js
+    # NÃO coloque envVars aqui!

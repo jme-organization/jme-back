@@ -1,0 +1,78 @@
+# CI econômico: a cota grátis de Actions é uma só pra todos os repos privados
+#   - PR para main/develop: testes uma vez por mudança; pula PR rascunho e PR só de documentação.
+#   - push na main (release mesclada): só os jobs baratos, pra main mostrar execução verde; código já testado no PR.
+#   - push na develop / ramo: não roda. "[skip ci]" no commit pula. Rodar à mão: Actions > CI > Run workflow.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main, develop]
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # o que o PR mudou: só documentação (.specs/, docs/, .md da raiz, README) = sem testes
+  # ATENÇÃO: .md que o app LÊ (prompt, instrução) não pode cair no filtro; ajuste o grep se o projeto tiver
+  mudancas:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      codigo: ${{ steps.diff.outputs.codigo }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: diff
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then echo "codigo=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          codigo=$(git diff --name-only "origin/${{ github.base_ref }}"...HEAD | grep -vE '^(\.specs/|docs/)|^[^/]+\.md$|(^|/)README\.md$' | head -20 || true)
+          echo "fora de docs:"; echo "${codigo:-(nada)}"
+          if [ -n "$codigo" ]; then echo "codigo=true" >> "$GITHUB_OUTPUT"; else echo "codigo=false" >> "$GITHUB_OUTPUT"; fi
+
+  testes:
+    needs: mudancas
+    # não no push da main (já testado no PR), não em rascunho, não quando só mudou documentação
+    if: >-
+      github.event_name != 'push' &&
+      needs.mudancas.outputs.codigo == 'true' &&
+      !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node: [20, 22]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - run: npm run lint --if-present
+      - run: npm test
+      # gate de cobertura (c8): o piso sobe a cada fase, até 80%
+      - run: npm run test:coverage --if-present
+
+  seguranca:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # o Gitleaks varre o histórico inteiro, não só o último commit
+      - name: Gitleaks (segredos vazados)
+        run: |
+          curl -sSfL https://github.com/gitleaks/gitleaks/releases/download/v8.21.2/gitleaks_8.21.2_linux_x64.tar.gz | tar -xz gitleaks
+          ./gitleaks detect --source . --redact --verbose
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: npm audit (dependências vulneráveis)
+        run: npm audit --audit-level=high

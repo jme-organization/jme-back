@@ -1,0 +1,4 @@
+
+# Binarios do relatorio de auditoria: sem conversao de fim de linha.
+*.pdf binary
+*.png binary

@@ -1,0 +1,25 @@
+# PRs semanais de atualização para a develop, pelo mesmo CI.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    target-branch: develop
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: chore(deps)
+    labels:
+      - type:chore
+      - scope:devops
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: develop
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: ci(deps)
+    labels:
+      - type:chore
+      - scope:devops

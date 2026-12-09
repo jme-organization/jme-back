@@ -1,0 +1,49 @@
+# Sem este arquivo, o `COPY . .` do Dockerfile leva pra dentro da imagem tudo o
+# que estiver na pasta no momento do build — inclusive o `firebasekey.json`, que
+# e a credencial de admin do Firestore e esta no .gitignore justamente pra nunca
+# viajar. O deploy e `scp` + `docker build` na VPS, entao a pasta que vai pro
+# servidor e a pasta de trabalho: a chave viva ia junto e ficava legivel por
+# qualquer um com acesso ao daemon Docker (`docker cp`, `docker save`).
+#
+# Regra: se o arquivo nao e necessario pra RODAR o servidor dentro do container,
+# ele nao entra.
+
+# Credenciais — nunca, em hipotese nenhuma
+firebasekey.json
+*firebase-adminsdk*.json
+.env
+.env.*
+!.env.example
+
+# Dependencias: o `npm install --omit=dev` roda dentro da imagem. Copiar o
+# node_modules do host ainda quebraria binario nativo compilado no Windows.
+node_modules/
+
+# Historico e ferramentas de desenvolvimento
+.git/
+.gitignore
+.github/
+.vscode/
+.claude/
+.openclaude/
+.specs/
+docs/
+nodemon.json
+# `scripts/` FICA na imagem de proposito: as migracoes sao rodadas em producao
+# com `docker exec jme-bot node scripts/<arquivo>.js`.
+
+# Sessoes antigas do whatsapp-web.js (lib removida em 04/09/2026) e artefatos
+.wwebjs_auth/
+.wwebjs_cache/
+*.zip
+*.log
+npm-debug.log*
+
+# Deploy/infra: descrevem como subir a imagem, nao rodam dentro dela
+deploy-vps/
+render.yaml
+Dockerfile
+.dockerignore
+
+# Teste solto de conexao com o Firebase — roda credencial de arquivo
+testefirebase.js

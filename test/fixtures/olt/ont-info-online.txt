@@ -1,0 +1,159 @@
+  -----------------------------------------------------------------------------
+  F/S/P                   : 0/7/0
+  ONT-ID                  : 2
+  Control flag            : active
+  Run state               : online
+  Config state            : normal
+  Match state             : match
+  DBA type                : SR
+  ONT distance(m)         : 477
+  ONT last distance(m)    : 478
+  ONT battery state       : holding state
+  Memory occupation       : -
+  CPU occupation          : -
+  Temperature             : -
+  Authentic type          : SN-auth
+  SN                      : 4654544800000007 (FTTH-00000007)
+  Management mode         : OMCI
+  Software work mode      : normal
+  Isolation state         : normal
+  ONT IP 0 address/mask   : -
+  Description             : NNN - cliente
+  Last down cause         : dying-gasp
+  Last up time            : 2026-11-23 21:43:01+08:00
+
+                                       Last down time          : 2026-11-23 21:42:12+08:00
+  Last dying gasp time    : 2026-11-23 21:42:12+08:00
+  ONT online duration     : 12 day(s), 7 hour(s), 24 minute(s), 21 second(s) 
+  Type C support          : Not support
+  Interoperability-mode   : ITU-T
+  Power reduction status  : -
+  FEC upstream state      : use-profile-config
+  -----------------------------------------------------------------------------
+  VoIP configure method   : Default
+  -----------------------------------------------------------------------------
+  Line profile ID      : 100
+  Line profile name    : vlan100
+  -----------------------------------------------------------------------------
+  FEC upstream switch :Disable 
+  OMCC encrypt switch :Off
+  Qos mode            :PQ
+  Mapping mode        :VLAN
+  TR069 management    :Disable
+  TR069 IP index      :0
+  -----------------------------------------------------------------------------
+  Notes: * indicates Discrete TCONT(TCONT Unbound)
+  -----------------------------------------------------------------------------
+  <T-CONT   0>          DBA Profile-ID:1
+  <T-CONT   4>          DBA Profile-ID:10
+
+                                        <Gem Index 1>
+   --------------------------------------------------------------------
+   |Serv-Type:ETH |Encrypt:off |Cascade:off |GEM-CAR:-            |
+   |Upstream-priority-queue:0  |Downstream-priority-queue:-       |
+   --------------------------------------------------------------------
+    Mapping VLAN  Priority Port    Port  Bundle  Flow  Transparent
+    index                  type    ID    ID      CAR   
+   --------------------------------------------------------------------
+    1       100   -        -       -     -       -     -          
+   --------------------------------------------------------------------
+  -----------------------------------------------------------------------------
+  Notes: Run the display traffic table ip command to query 
+         traffic table configuration
+  -----------------------------------------------------------------------------
+  Service profile ID   : 100
+  Service profile name : vlan100
+  -----------------------------------------------------------------------------
+  Port-type     Port-number     Max-adaptive-number
+  -----------------------------------------------------------------------------
+  POTS          adaptive        32
+  ETH           adaptive        8
+  VDSL          0               -
+  TDM           0               -
+  MOCA          0               -
+
+                                       CATV          adaptive        8
+  -----------------------------------------------------------------------------
+  TDM port type                     : E1
+  TDM service type                  : TDMoGem
+  MAC learning function switch      : Enable
+  ONT transparent function switch   : Disable
+  Ring check switch                 : Disable
+  Ring port auto-shutdown           : Enable
+  Ring detect frequency             : 8 (pps)
+  Ring resume interval              : 300 (s)
+  Multicast forward mode            : Unconcern
+  Multicast forward VLAN            : -
+  Multicast mode                    : Unconcern
+  Upstream IGMP packet forward mode : Unconcern
+  Upstream IGMP packet forward VLAN : -
+  Upstream IGMP packet priority     : -
+  Native VLAN option                : Concern
+  Upstream PQ color policy          : -
+  Downstream PQ color policy        : -
+  -----------------------------------------------------------------------------
+  Port-type Port-ID QinQmode  PriorityPolicy Inbound     Outbound
+  -----------------------------------------------------------------------------
+  ETH       1       unconcern unconcern      unconcern   unconcern
+  ETH       2       unconcern unconcern      unconcern   unconcern
+
+                                       ETH       3       unconcern unconcern      unconcern   unconcern
+  ETH       4       unconcern unconcern      unconcern   unconcern
+  ETH       5       unconcern unconcern      unconcern   unconcern
+  ETH       6       unconcern unconcern      unconcern   unconcern
+  ETH       7       unconcern unconcern      unconcern   unconcern
+  ETH       8       unconcern unconcern      unconcern   unconcern
+  -----------------------------------------------------------------------------
+  Notes: * indicates the discretely configured traffic profile,
+         run the display traffic table ip command to query
+         traffic table configuration.
+  -----------------------------------------------------------------------------
+  Port-type Port-ID  DownstreamMode  MismatchPolicy
+  -----------------------------------------------------------------------------
+  ETH             1  operation       discard       
+  ETH             2  operation       discard       
+  ETH             3  operation       discard       
+  ETH             4  operation       discard       
+  ETH             5  operation       discard       
+  ETH             6  operation       discard       
+  ETH             7  operation       discard       
+  ETH             8  operation       discard       
+  -----------------------------------------------------------------------------
+  Port-type Port-ID Dscp-mapping-table-index
+  -----------------------------------------------------------------------------
+
+                                       ETH       1       0        
+  ETH       2       0        
+  ETH       3       0        
+  ETH       4       0        
+  ETH       5       0        
+  ETH       6       0        
+  ETH       7       0        
+  ETH       8       0        
+  IPHOST    1       0        
+  -----------------------------------------------------------------------------
+  Port   Port   Service-type Index S-VLAN S-PRI C-VLAN C-PRI ENCAP      S-PRI
+  type   ID                                                             POLICY
+  -----------------------------------------------------------------------------
+  ETH    1      Translation  1     100    -     100    -     -          -     
+  ETH    2      Translation  1     100    -     100    -     -          -     
+  ETH    3      Translation  1     100    -     100    -     -          -     
+  ETH    4      Translation  1     100    -     100    -     -          -     
+  -----------------------------------------------------------------------------
+  Notes: * indicates transparent attribute of the vlan
+  -----------------------------------------------------------------------------
+  Port-type  Port-ID    IGMP-mode         IGMP-VLAN  IGMP-PRI  Max-MAC-Count
+  -----------------------------------------------------------------------------
+  ETH              1    -                         -         -      Unlimited
+  ETH              2    -                         -         -      Unlimited
+
+                                       ETH              3    -                         -         -      Unlimited
+  ETH              4    -                         -         -      Unlimited
+  ETH              5    -                         -         -      Unlimited
+  ETH              6    -                         -         -      Unlimited
+  ETH              7    -                         -         -      Unlimited
+  ETH              8    -                         -         -      Unlimited
+  -----------------------------------------------------------------------------
+  Alarm policy profile ID      : 0
+  Alarm policy profile name    : alarm-policy_0
+  -----------------------------------------------------------------------------

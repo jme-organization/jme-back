@@ -1,0 +1,83 @@
+// routes/ia.js
+// =====================================================
+// Chat do assistente de IA no painel (SOMENTE LEITURA).
+// Plano: .specs/planos/ia-whatsapp.md (leitura) + F-37 do painel.
+//
+//   GET  /api/ia/estado  -> { ok, ligada, motivo, mensagem }
+//   POST /api/ia/chat    { texto } -> { ok, resposta, ferramentas }
+//
+// Permissao `ia.usar` (config/papeis.js), so dono/administrador e nunca avulsa
+// (soAcessoTotal). Defesa em profundidade: as ferramentas leem TODOS os POPs e
+// valores, entao aqui ainda leva 403 quem tem POP restrito ou nao ve dinheiro.
+// Desligado por padrao: sem IA_PAINEL_ENABLED=true ou sem ANTHROPIC_API_KEY o
+// chat responde 503 `ia_desligada` sem chamar a API.
+// =====================================================
+'use strict';
+
+const { falhou } = require('../helpers/erroHttp');
+const escopo = require('../middleware/permissao');
+const { criarIaPainel } = require('../services/iaWhatsapp/painel');
+
+// `opcoes.servico` e so para teste (o ctx das rotas e um Proxy nos testes de porta).
+module.exports = function setupRotasIa(app, ctx = {}, opcoes = {}) {
+    const obterDb = () => ctx.db || require('../config/firebase').db;
+    // Ferramentas compartilhadas com a IA do WhatsApp (index.js -> ctx.iaFerramentas):
+    // um cache so do indice de clientes. Sem elas (testes), o servico cria as suas.
+    const ferramentasDoCtx = () => {
+        const f = ctx.iaFerramentas;
+        return f && Array.isArray(f.definicoes) && typeof f.executar === 'function' ? f : null;
+    };
+    let servico = null;
+    const obterServico = () => {
+        if (!servico) {
+            servico = opcoes.servico || criarIaPainel({
+                db: obterDb(),
+                ferramentas: ferramentasDoCtx(),
+                alertar: (evento, texto) => require('../services/alertaService').notificar(evento, texto),
+            });
+        }
+        return servico;
+    };
+
+    // POP restrito: 403 pop_restrito. Sem financeiro.ver: 403 sem_permissao.
+    const barrar = (req, res) => {
+        if (escopo.negarSeRestrito(req, res)) return true;
+        if (!escopo.podeVerDinheiro(req)) {
+            res.locals.negado = 'sem_permissao';
+            res.status(403).json({ ok: false, erro: 'O assistente mostra valores e seu acesso não inclui o financeiro', codigo: 'sem_permissao' });
+            return true;
+        }
+        return false;
+    };
+
+    app.get('/api/ia/estado', async (req, res) => {
+        if (barrar(req, res)) return undefined;
+        try {
+            return res.json({ ok: true, ...(await obterServico().estado()) });
+        } catch (e) {
+            return falhou(res, e, 'ia estado', { ok: false });
+        }
+    });
+
+    app.post('/api/ia/chat', async (req, res) => {
+        if (barrar(req, res)) return undefined;
+        // Navegador foi embora (fechou a aba, caiu a rede) antes da resposta: o
+        // pedido que ainda espera na fila e descartado. Escuta o 'close' da RESPOSTA:
+        // no Node atual o 'close' do req dispara ao terminar de ler o corpo, nao
+        // quando o cliente desconecta.
+        let foiEmbora = false;
+        res.on('close', () => { if (!res.writableEnded) foiEmbora = true; });
+        try {
+            const ator = req.ator || {};
+            const r = await obterServico().chat({ usuario: { id: ator.id, nome: ator.nome }, texto: req.body?.texto, cancelado: () => foiEmbora });
+            if (foiEmbora) return undefined;
+            return res.json(r);
+        } catch (e) {
+            if (foiEmbora) return undefined;
+            if (e && e.name === 'ErroIa') {
+                return res.status(e.status).json({ ok: false, erro: e.message, codigo: e.codigo, ...e.extra });
+            }
+            return falhou(res, e, 'ia chat', { ok: false });
+        }
+    });
+};

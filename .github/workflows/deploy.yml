@@ -1,0 +1,97 @@
+# CD: publica na VPS a cada push na main (release) ou sob demanda.
+# dry_run=true so confere a conexao (ssh + docker ps), sem tocar no bot.
+name: Deploy VPS
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'So testar a conexao (ssh + docker ps), sem deploy'
+        type: boolean
+        default: false
+
+# nunca duas instancias do bot: deploys em fila, nunca cancelados no meio
+concurrency:
+  group: deploy-vps
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      HOST: ${{ secrets.VPS_HOST }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configurar SSH
+        env:
+          SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          cat > ~/.ssh/config <<CFG
+          Host vps
+            HostName $HOST
+            User root
+            IdentityFile ~/.ssh/deploy_key
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+            ServerAliveInterval 20
+          CFG
+
+      - name: Dry run (ssh + docker ps)
+        if: ${{ inputs.dry_run }}
+        run: ssh vps "docker ps --format '{{.Names}} {{.Status}}'"
+
+      - name: Enviar codigo
+        if: ${{ !inputs.dry_run }}
+        # .env da VPS nao esta no git, entao o tar nao o sobrescreve
+        run: git archive HEAD | ssh vps 'tar -x -C /opt/jme-back'
+
+      - name: Build, recreate e teste de fumaca (com rollback)
+        if: ${{ !inputs.dry_run }}
+        run: |
+          ssh vps 'bash -s' <<'REMOTE'
+          set -u
+          recreate() { (cd /opt/jme-deploy && docker compose -f compose.yml up -d --force-recreate app); }
+
+          docker tag jme-bot:latest jme-bot:rollback-anterior
+          cd /opt/jme-back
+          if ! docker build -t jme-bot:latest .; then
+            echo "build falhou; o bot em execucao nao foi tocado"
+            exit 1
+          fi
+          recreate || { echo "recreate falhou"; FAIL=1; }
+
+          if [ -z "${FAIL:-}" ]; then
+            sleep 45
+            running=$(docker inspect -f '{{.State.Running}}' jme-bot 2>/dev/null)
+            restarts=$(docker inspect -f '{{.RestartCount}}' jme-bot 2>/dev/null)
+            # dominio publico lido do Caddyfile da propria VPS (o do repo e so modelo)
+            dominio=$(awk '!/^[[:space:]]*#/ && NF {print $1; exit}' /opt/jme-deploy/Caddyfile)
+            code=$(curl -s -o /dev/null -m 15 -w '%{http_code}' "https://${dominio}/api/health")
+            echo "running=$running restarts=$restarts http=$code"
+            [ "$running" = "true" ] && [ "$restarts" = "0" ] && [ "$code" = "200" ] || FAIL=1
+          fi
+
+          if [ -n "${FAIL:-}" ]; then
+            echo "FUMACA REPROVOU: restaurando imagem anterior"
+            docker tag jme-bot:rollback-anterior jme-bot:latest
+            recreate
+            exit 1
+          fi
+          echo "deploy ok"
+          REMOTE
+
+      - name: Limpar chave
+        if: always()
+        run: rm -f ~/.ssh/deploy_key

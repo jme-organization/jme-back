@@ -1,0 +1,118 @@
+  -----------------------------------------------------------------------------
+  F/S/P   ONT         SN         Control     Run      Config   Match    Protect
+          ID                     flag        state    state    state    side 
+  -----------------------------------------------------------------------------
+  0/ 7/0    0  4442313900000003  active      online   normal   match    no 
+  0/ 7/0    1  444C4E4B00000004  active      online   normal   match    no 
+  0/ 7/0    2  4654544800000007  active      online   normal   match    no 
+  0/ 7/0    3  444C4E4B00000005  active      offline  initial  initial  no 
+  0/ 7/0    4  4648544300000006  active      offline  initial  initial  no 
+  0/ 7/0    5  4857544300000008  active      online   normal   match    no 
+  0/ 7/0    6  4857544300000009  active      offline  initial  initial  no 
+  0/ 7/0    7  414C434C00000001  active      offline  initial  initial  no 
+  0/ 7/0    8  485754430000000A  active      online   normal   match    no 
+  0/ 7/0    9  485754430000000B  active      online   normal   match    no 
+  0/ 7/0   10  485754430000000D  active      offline  initial  initial  no 
+  0/ 7/0   11  485754430000000E  active      online   normal   match    no 
+  0/ 7/0   12  4857544300000010  active      online   normal   match    no 
+  0/ 7/0   13  4857544300000011  active      online   normal   match    no 
+  0/ 7/0   14  4954425300000012  active      online   normal   match    no 
+  0/ 7/0   15  4954425300000013  active      online   normal   match    no 
+  0/ 7/0   16  4954425300000014  active      offline  initial  initial  no 
+  0/ 7/0   17  4954425300000015  active      offline  initial  initial  no 
+  0/ 7/0   18  4954425300000016  active      online   normal   match    no 
+                                       0/ 7/0   19  4954425300000018  active      online   normal   match    no 
+  0/ 7/0   20  4D4F4E5500000019  active      offline  initial  initial  no 
+  0/ 7/0   21  4D4F4E550000001A  active      online   normal   match    no 
+  0/ 7/0   22  5A54454700000036  active      online   normal   match    no 
+  0/ 7/0   23  4D5354430000001B  active      online   normal   match    no 
+  0/ 7/0   24  4D5354430000001C  active      online   normal   match    no 
+  0/ 7/0   25  4F454D540000001D  active      online   normal   match    no 
+  0/ 7/0   26  4F454D540000001E  active      offline  initial  initial  no 
+  0/ 7/0   27  4F454D540000001F  active      online   normal   match    no 
+  0/ 7/0   28  4344544300000002  active      online   normal   match    no 
+  0/ 7/0   29  4F50544900000020  active      online   normal   match    no 
+  0/ 7/0   31  53484C4E00000021  active      offline  initial  initial  no 
+  0/ 7/0   32  53484C4E00000022  active      online   normal   match    no 
+  0/ 7/0   33  53484C4E00000023  active      online   normal   match    no 
+  0/ 7/0   34  53484C4E00000024  active      online   normal   match    no 
+  0/ 7/0   35  53484C4E00000025  active      online   normal   match    no 
+  0/ 7/0   36  544B544800000027  active      offline  initial  initial  no 
+  0/ 7/0   37  54504C4700000028  active      online   normal   match    no 
+  0/ 7/0   38  54504C4700000029  active      online   normal   match    no 
+  0/ 7/0   39  54504C470000002A  active      offline  initial  initial  no 
+  0/ 7/0   40  54504C470000002B  active      online   normal   match    no 
+  0/ 7/0   41  5A5445470000002C  active      offline  initial  initial  no 
+  0/ 7/0   42  485754430000000C  active      online   normal   match    no 
+  0/ 7/0   43  485754430000000F  active      offline  initial  initial  no 
+                                       0/ 7/0   44  4954425300000017  active      offline  initial  initial  no 
+  0/ 7/0   45  5444544300000026  active      online   normal   match    no 
+  0/ 7/0   46  5A54454700000033  active      online   normal   match    no 
+  0/ 7/0   47  5A54454700000034  active      offline  initial  initial  no 
+  0/ 7/0   48  5A5445470000002D  active      online   normal   match    no 
+  0/ 7/0   49  5A5445470000002E  active      online   normal   match    no 
+  0/ 7/0   50  5A54454700000030  active      online   normal   match    no 
+  0/ 7/0   51  5A54454700000031  active      online   normal   match    no 
+  0/ 7/0   52  5A5445470000002F  active      online   normal   match    no 
+  0/ 7/0   53  5A54454700000032  active      offline  initial  initial  no 
+  0/ 7/0   54  5A54454700000035  active      online   normal   match    no 
+  -----------------------------------------------------------------------------
+  F/S/P   ONT-ID   Description
+  -----------------------------------------------------------------------------
+  0/ 7/0       0   pon0
+  0/ 7/0       1   pon0
+  0/ 7/0       2   NNN - cliente
+  0/ 7/0       3   pon0
+  0/ 7/0       4   pon0
+  0/ 7/0       5   pon0
+  0/ 7/0       6   pon0
+  0/ 7/0       7   414C434C00000001
+  0/ 7/0       8   pon0
+  0/ 7/0       9   pon0
+                                       0/ 7/0      10   pon0
+  0/ 7/0      11   pon0
+  0/ 7/0      12   pon0
+  0/ 7/0      13   pon0
+  0/ 7/0      14   pon0
+  0/ 7/0      15   pon0
+  0/ 7/0      16   pon0
+  0/ 7/0      17   pon0
+  0/ 7/0      18   pon0
+  0/ 7/0      19   pon0
+  0/ 7/0      20   4D4F4E5500000019
+  0/ 7/0      21   pon0
+  0/ 7/0      22   NNN - cliente
+  0/ 7/0      23   pon0
+  0/ 7/0      24   pon0
+  0/ 7/0      25   pon0
+  0/ 7/0      26   pon0
+  0/ 7/0      27   pon0
+  0/ 7/0      28   NNN - cliente
+  0/ 7/0      29   pon0
+  0/ 7/0      31   pon0
+  0/ 7/0      32   pon0
+  0/ 7/0      33   pon0
+  0/ 7/0      34   pon0
+                                       0/ 7/0      35   53484C4E00000025
+  0/ 7/0      36   pon0
+  0/ 7/0      37   pon0
+  0/ 7/0      38   pon0
+  0/ 7/0      39   pon0
+  0/ 7/0      40   pon0
+  0/ 7/0      41   pon0
+  0/ 7/0      42   NNN - cliente
+  0/ 7/0      43   NNN - cliente
+  0/ 7/0      44   4954425300000017
+  0/ 7/0      45   5444544300000026
+  0/ 7/0      46   NNN - cliente
+  0/ 7/0      47   Augusto
+  0/ 7/0      48   mogiana
+  0/ 7/0      49   NNN - cliente
+  0/ 7/0      50   Fabio
+  0/ 7/0      51   Mangabeira
+  0/ 7/0      52   NNN - cliente
+  0/ 7/0      53   NNN - cliente
+  0/ 7/0      54   NNN - cliente
+  -----------------------------------------------------------------------------
+  In port 0/ 7/0 , the total of ONTs are: 54, online: 37
+  -----------------------------------------------------------------------------

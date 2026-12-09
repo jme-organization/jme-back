@@ -1,0 +1,1293 @@
+# API Documentation - JME-BOT
+
+## 🔐 Autenticação
+
+Todos os endpoints `/api/*` exigem `Authorization: Bearer <token>`, exceto `POST /api/auth/login`,
+`GET /api/status`, `GET /api/health` e `GET /api/status-stream` (este com ticket quando `SSE_PUBLICO=false`).
+**Não existe mais `x-api-key`** (removido em 04/09/2026, junto com a `ADMIN_API_KEY` e a rota `/qr`).
+
+Detalhe completo (login por pessoa, entrada de emergência, papéis, permissões por rota, pedido de
+permissão, auditoria, flags e rollout): **[docs/AUTH.md](AUTH.md)**.
+
+### `POST /api/auth/login`
+
+```json
+{ "login": "maria", "senha": "..." }          → { "token", "expiraEm": "12h", "usuario": {...}, "trocar_senha": false }
+{ "senha": "<ADMIN_SENHA>" }                   → { "token", "expiraEm": "7d", "emergencia": true }   (entrada de emergência)
+```
+
+Além do 401 (`Não autorizado` / `sessao_revogada`), a porta de permissão responde **403** com `codigo`
+(`precisa_permissao`, `sem_permissao`, `pop_negado`, `trocar_senha`) — ver docs/AUTH.md. O painel não
+desloga no 403.
+
+### Novos grupos de rota
+- `GET /api/auth/eu`, `POST /api/auth/trocar-senha`, `/ticket-sse`, `/sair-de-todos`
+- `GET|POST /api/usuarios`, `GET|PUT /api/usuarios/:id`, `POST /api/usuarios/:id/{resetar-senha,desativar,reativar,revogar-sessoes}`
+- `GET /api/permissoes/catalogo`, `POST|GET /api/permissoes/pedidos`, `GET /api/permissoes/meus-pedidos`, `POST /api/permissoes/pedidos/:id/{aprovar,negar}`
+- `GET /api/auditoria`, `/api/auditoria/cliente/:id`, `/api/auditoria/exportar`
+
+## 📡 Base URL
+
+```
+Desenvolvimento: http://localhost:3001
+Produção (Railway): https://jme-bot-backend-production.up.railway.app
+```
+
+---
+
+## Endpoints Públicos (sem autenticação)
+
+### ~~`GET /qr`~~ (removida em 04/09/2026)
+
+O QR de pareamento sai por `GET /api/whatsapp/qr` (autenticado, permissão `bot.configurar`), em JSON com data URL.
+
+---
+
+### `GET /api/status-stream`
+
+Stream SSE de status em tempo real.
+
+**Response**: `text/event-stream`
+
+```json
+data: {"online":true,"iniciadoEm":"2026-04-29T10:00:00.000Z","botAtivo":true,"situacaoRede":"normal"}
+
+data: {"online":false}
+
+data: {"botAtivo":false}
+```
+
+---
+
+### `GET /api/status`
+
+Status do bot.
+
+**Response**:
+```json
+{
+  "botAtivo": true,
+  "online": true,
+  "iniciadoEm": "2026-04-29T10:00:00.000Z",
+  "situacaoRede": "normal",
+  "previsaoRetorno": "sem previsão"
+}
+```
+
+---
+
+## Clientes
+
+### `GET /api/clientes`
+
+Lista clientes com paginação e filtros.
+
+**Query params**:
+- `page` (number, default: 1)
+- `limit` (number, default: 50, max: 200)
+- `base_id` (string)
+- `status` (string): `pago`, `pendente`, `isento`, `promessa`, `cancelado`
+- `nome` (string) — busca por nome (usa `buscarClientePorNome`, limit 500)
+
+**Response**:
+```json
+{
+  "clientes": [
+    {
+      "id": "cliente123",
+      "nome": "João Silva",
+      "cpf": "123.456.789-00",
+      "telefones": ["5581999999999"],
+      "telefone": "5581999999999",
+      "endereco": { "rua": "...", "numero": "...", "bairro": "...", "cidade": "...", "uf": "PE", "cep": "50000-000" },
+      "plano": { "nome": "100 Mega", "valor": 79.90 },
+      "base_id": "base1",
+      "status": "pendente",
+      "dia_vencimento": 10,
+      "data_cadastro": "2024-01-15T10:00:00.000Z"
+    }
+  ],
+  "pagination": { "page": 1, "limit": 50, "total": 150, "pages": 3 }
+}
+```
+
+**⚠️ Nota**: `buscarClientePorNome` usa `limit(500)` — não escala para bases grandes.
+
+---
+
+### `GET /api/clientes/:id`
+
+Busca cliente por ID.
+
+**Response**: Documento cliente completo com subcoleção `historico_pagamentos`.
+
+---
+
+### `POST /api/clientes`
+
+Cria novo cliente.
+
+**Body**:
+```json
+{
+  "nome": "João Silva",
+  "cpf": "12345678900",
+  "telefones": ["5581999999999"],
+  "endereco": { "rua": "...", "numero": "...", "bairro": "...", "cidade": "...", "uf": "PE", "cep": "50000-000" },
+  "plano": { "nome": "100 Mega", "valor": 79.90 },
+  "base_id": "base1",
+  "dia_vencimento": 10
+}
+```
+
+**Response**: `201 Created` com `{ id: "novoId" }`
+
+**Nota**: Campo `nome_normalizado` é gerado automaticamente (lowercase, sem acentos).
+
+---
+
+### `PUT /api/clientes/:id`
+
+Atualiza campos de cliente.
+
+---
+
+### `DELETE /api/clientes/:id`
+
+Soft delete (marca `status: 'cancelado'`).
+
+---
+
+### `GET /api/clientes/buscar`
+
+Busca por telefone (tenta variantes com/sem 55, com/sem 9º dígito).
+
+**Query**: `telefone` (string)
+
+---
+
+### `GET /api/clientes/buscar-nome`
+
+Busca por nome (usa `nome_normalizado`).
+
+**Query**: `nome` (string)
+
+**Response**:
+```json
+{
+  "clientes": [
+    {
+      "id": "cliente123",
+      "nome": "João Silva",
+      "nome_normalizado": "joao silva",
+      ...
+    }
+  ]
+}
+```
+
+---
+
+### `GET /api/bases`
+
+Lista todas as bases com `dias`, `total`, `pagos` (`pago`+`isento`), `bloqueados` e
+`mes_referencia`. Totais por `count()`. Cache de 60s.
+
+---
+
+## Cobrança
+
+### `POST /api/cobrar/manual`
+
+Dispara cobrança manual para todos os clientes de um dia de vencimento.
+
+**Body**:
+```json
+{
+  "data": "10",
+  "tipo": "lembrete",
+  "forcar": false
+}
+```
+
+`data`: `"10"`, `"20"` ou `"30"`
+`tipo`: `"lembrete"`, `"atraso"`, `"atraso_final"`, `"limite"`, `"reconquista"`, `"reconquista_final"` (opcional, default `"auto"`)
+`forcar`: `true` para reenviar mesmo quando já cobrado hoje (opcional, default `false`)
+
+**Fluxo**:
+1. Verifica se já foi disparado hoje (via `log_cobrancas`) — pulado se `forcar: true`
+2. `dispararCobrancaReal` em modo **BUSCA** (busca todos os clientes do dia, filtra e envia)
+3. Relatório para admins via WhatsApp
+
+**Response**:
+```json
+{ "ok": true, "mensagem": "Disparo iniciado", "logId": "logId" }
+```
+
+**Response (já disparado)**:
+```json
+{ "ok": false, "jaDisparado": true, "aviso": "Cobrança lembrete da data 10 já foi disparada hoje." }
+```
+
+---
+
+### `GET /api/cobrar/agenda`
+
+Retorna agenda de cobranças do mês atual (quais dias já tiveram disparo).
+
+**Response**:
+```json
+{
+  "agenda": {
+    "9": [{ "data": "10", "tipo": "lembrete", "clientes": 25, "status": "realizado" }],
+    "13": [{ "data": "10", "tipo": "atraso", "clientes": 12, "status": "realizado" }]
+  },
+  "diaAtual": 14,
+  "mes": 4,
+  "ano": 2026,
+  "pendencia": null
+}
+```
+
+---
+
+## Promessas
+
+### `GET /api/promessas`
+
+Lista promessas.
+
+**Query**:
+- `status` (string): `pendente`, `pago`, `cancelada`
+
+---
+
+### `POST /api/promessas`
+
+Cria promessa.
+
+**Body**:
+```json
+{
+  "cliente_id": "cliente123",
+  "nome": "João Silva",
+  "numero": "5581999999999",
+  "data_promessa": "2026-05-05",
+  "observacao": "Recebe dia 5"
+}
+```
+
+---
+
+### `POST /api/promessas/:id/pago`
+
+Marca promessa como paga. Dá a baixa do **ciclo atual do cliente** pela função comum (`services/baixaService.js`, origem `manual`, forma `Promessa`): `historico_pagamentos`, `status` (`pago` mesmo para bloqueado/cancelado: é ato do dono, `forcarStatus`) e caixa do dia no mesmo commit. Body opcional `{ efi_parcela: { carne_id, parcela } }` — ver *Baixa manual e liquidação na Efí*. Resposta `{ ok, resultado?, efi? }`.
+
+---
+
+### `POST /api/promessas/:id/cancelar`
+
+Cancela promessa. Restaura `status` do cliente para `pendente` se necessário.
+
+---
+
+### `DELETE /api/promessas/:id`
+
+Remove promessa.
+
+---
+
+### `POST /api/promessas/verificar`
+
+Dispara verificação de promessas vencidas (muda status para `vencida` e clientes de `promessa` → `pendente`).
+
+---
+
+## Carnê
+
+### `GET /api/carne`
+
+Lista solicitações de carnê (mais recentes primeiro).
+
+**Query**: `status` (opcional), `paginar`, `cursor`
+
+**Teto e cursor** (`helpers/paginaCursor.js`): no máximo **200** itens por resposta.
+Sem parâmetro novo a resposta continua um **array**, como sempre foi. Com `?paginar=1`
+(primeira página) ou `?cursor=<id>` (próximas) a resposta vira
+`{ "itens": [...], "proximoCursor": "<id>" | null }` — `null` = acabou. Cursor que
+não existe → `400 { "erro": "cursor invalido" }`. Ao bater o teto sem paginar, o
+servidor loga um aviso (hora de paginar no painel).
+
+---
+
+### `POST /api/carne`
+
+Solicita carnê para cliente.
+
+**Body**:
+```json
+{
+  "cliente_id": "cliente123",
+  "nome": "João Silva",
+  "numero": "5581999999999",
+  "endereco": "Rua das Flores 123, Centro",
+  "observacao": "Cliente preferiu carnê físico"
+}
+```
+
+---
+
+### `POST /api/carne/:id/imprimir`
+
+Marca carnê como impresso.
+
+---
+
+### `POST /api/carne/:id/entregar`
+
+Marca como entregue. Envia notificação WhatsApp para o cliente.
+
+---
+
+### `DELETE /api/carne/:id`
+
+Remove solicitação de carnê.
+
+---
+
+## Agendamentos
+
+### `GET /api/agendamentos`
+
+Lista agendamentos.
+
+**Query**:
+- `data_inicio`, `data_fim` (date)
+- `status`: `pendente`, `concluido`, `cancelado`
+- `tipo`: `instalacao`, `suporte`, `visita`
+
+---
+
+### `POST /api/agendamentos`
+
+Cria agendamento.
+
+---
+
+### `PUT /api/agendamentos/:id`
+
+Atualiza agendamento.
+
+---
+
+## Instalações Agendadas
+
+### `GET /api/instalacoes-agendadas`
+
+Lista instalações agendadas (ordenadas em memória por `data`).
+
+**Query**: `status`, `paginar`, `cursor`
+
+**Teto e cursor** (`helpers/paginaCursor.js`): no máximo **200** itens por resposta.
+Sem parâmetro novo a resposta continua um **array**, como sempre foi. Com `?paginar=1`
+(primeira página) ou `?cursor=<id>` (próximas) a resposta vira
+`{ "itens": [...], "proximoCursor": "<id>" | null }` — `null` = acabou. Cursor que
+não existe → `400 { "erro": "cursor invalido" }`. Ao bater o teto sem paginar, o
+servidor loga um aviso (hora de paginar no painel).
+Aqui o cursor segue a ordem do id do documento (sem `orderBy`, pra não exigir índice
+composto); a ordem por `data` é aplicada dentro de cada página.
+
+---
+
+### `POST /api/instalacoes-agendadas`
+
+Cria instalação agendada.
+
+---
+
+### `PUT /api/instalacoes-agendadas/:id`
+
+Atualiza.
+
+---
+
+## Dashboard
+
+### `GET /api/dashboard/resumo-bases`
+
+Estatísticas por base. Contagens por `count()` (não lê os clientes). Cache de 60s.
+
+---
+
+### `GET /api/dashboard/caixa-hoje`
+
+Movimentação do dia.
+
+---
+
+### `GET /api/dashboard/alertas`
+
+Alertas ativos (promessas, inadimplência, chamados antigos, conversas sem resposta).
+Cache de 30s. A versão duplicada que existia em `routes/alertas.js` (nunca respondia:
+a de `routes/dashboard.js` é registrada antes) foi removida.
+
+---
+
+### `GET /api/dashboard/fluxo-clientes`
+
+Fluxo de clientes (entradas/saídas do mês e dos últimos 6 meses, ativos, cancelados).
+Totais por `count()`. Cache de 60s.
+
+---
+
+## Relatórios
+
+> **Cache de leitura** (`services/cacheLeituras.js`): `/api/dashboard/alertas` (30s),
+> `/api/dashboard/resumo-bases`, `/api/dashboard/fluxo-clientes`, `/api/bases`,
+> `/api/graficos/cobrancas` e `/api/planilha/resumo` (60s) guardam a resposta em
+> memória. O cache inteiro é apagado: ao fim de toda requisição de escrita em `/api/*`
+> (POST/PUT/PATCH/DELETE), em todo `sseService.notificar(...)` e em toda baixa por
+> `baixaService.aplicarPagamento`. O que escreve por outro caminho aparece em até 60s.
+
+### `GET /api/planilha/resumo`
+
+Resumo das abas dia 10/20/30: `{ "10": { pagos, pendentes, total, mes_referencia, clientes:[...] }, ... }`.
+"Pago" vem do `historico_pagamentos` do **ciclo** (não do `status`). O histórico é lido em
+lote (`getAll`, 100 por ida). Cache de 60s por (dia, ciclo).
+
+### `GET /api/graficos/cobrancas`
+
+Cobranças enviadas por dia nos últimos 7 dias (`[{ dia, total }]`). Lê só `enviado_em`. Cache de 60s.
+
+### `GET /api/instalacoes`
+
+Lista `novos_clientes` (mais recentes por `cadastrado_em` primeiro).
+
+**Query**: `status` (opcional), `paginar`, `cursor` — mesmo teto de 200 e cursor de
+`GET /api/cancelamentos`.
+
+---
+
+### `GET /api/relatorios/inadimplentes`
+
+Lista inadimplentes por base.
+
+**Query**: `base_id`
+
+---
+
+### `GET /api/relatorios/estatisticas`
+
+Estatísticas gerais.
+
+---
+
+### `GET /api/relatorios/grafico`
+
+Dados para gráficos (arrecadação por dia/mês).
+
+---
+
+### `GET /api/relatorios/exportar`
+
+Exporta clientes em JSON.
+
+---
+
+### `GET /api/relatorios/planilha`
+
+Exporta clientes em formato planilha.
+
+---
+
+## SGP — Espelho diário
+
+Cópia local do SGP, só leitura. Uma rodada por dia (03:30 BRT) grava o backup bruto em
+`/data/sgp-espelho/AAAA-MM-DD.json.gz` (30 dias) e, no Firestore, só o que mudou em `sgp_clientes`,
+`sgp_contratos`, `sgp_titulos`, `sgp_onus`, `sgp_planos` e `sgp_pops` (documento = id do SGP). Campos de
+segredo (senha PPPoE, senha de wifi, acesso à ONU, token) nunca são copiados. Sessões PPPoE viram um resumo
+em `sgp_espelho/sessoes`. Liga/desliga: documento `config/sgp_espelho` (`{ valor: false }` desliga; sem o
+documento, está ligado).
+
+### `GET /api/sgp/espelho/status`
+
+**Response**:
+```json
+{
+  "ativo": true,
+  "ligado": true,
+  "rodando": false,
+  "ultima": {
+    "dia": "2026-12-06", "origem": "timer", "duracao_ms": 41000,
+    "fontes": { "clientes": { "lidas": 835, "gravadas": 12, "inalteradas": 823 } },
+    "backup": { "arquivo": "2026-12-06.json.gz", "bytes_gz": 1500000, "apagados": [] },
+    "erros": []
+  }
+}
+```
+
+`ultima` é `null` antes da primeira rodada.
+
+### `POST /api/sgp/espelho/rodar`
+
+Dispara uma rodada agora (não reserva o dia; a das 03:30 continua valendo). Responde na hora e a rodada
+segue em segundo plano — acompanhe pelo `status`.
+
+| Código | Quando |
+|---|---|
+| 202 | `{ "iniciada": true }` |
+| 409 | `{ "erro": "ja_em_execucao" }` — já há uma rodada em curso |
+| 503 | SGP desligado (sem `SGP_APP`/`SGP_TOKEN`) |
+
+---
+
+## Admin
+
+### `GET /api/admin/clientes-recentes`
+
+Lista clientes modificados recentemente.
+
+---
+
+### `POST /api/admin/baixa-retroativa`
+
+Baixa pagamento de ciclo anterior manualmente, em lote (`dia_vencimento`, `mes`, `ano`). Cada cliente sem registro naquele ciclo é baixado pela função comum (origem `manual`, forma `Retroativo`), **sem** caixa do dia, sem fechar promessa e sem mexer no `status` do cliente. Quem já tem registro é pulado. Não aceita `efi_parcela` (é correção de histórico em lote).
+
+---
+
+### `GET /api/admin/sgp`
+
+Dados do SGP.
+
+---
+
+### `POST /api/admin/isentar-mensalidade`
+
+Isenta mês de entrada para novo cliente.
+
+---
+
+## Logs
+
+### `GET /api/logs/cobrancas`
+
+Logs de cobranças.
+
+---
+
+### `GET /api/logs/comprovantes`
+
+Logs de comprovantes.
+
+---
+
+### `GET /api/logs/bot`
+
+Logs gerais do bot, mais recentes primeiro, paginados por cursor.
+
+**Query**: `limit` (padrão e teto: 200), `numero` (opcional), `cursor` (o
+`proximoCursor` da página anterior).
+
+**Resposta**:
+```json
+{ "rows": [...], "total": 50, "totalGeral": 1234, "proximoCursor": "<id>" }
+```
+- `rows` e `total` (linhas **desta página**) ficam como eram, pra painel antigo.
+- `totalGeral`: total da consulta inteira (`count()`; `null` se o count falhar).
+- `proximoCursor`: `null` quando acabou. Cursor inexistente → `400`.
+
+O parâmetro antigo `offset` é ignorado (sempre foi): usar `cursor`.
+
+**Teto em todas as rotas `/api/logs/*`**: `limit` acima de 200 vira 200.
+
+---
+
+### `GET /api/logs/estatisticas`
+
+Estatísticas de logs.
+
+---
+
+## Bot
+
+### `GET /api/bot/horario`
+
+Horário de funcionamento.
+
+---
+
+### `PUT /api/bot/horario`
+
+Atualiza horário.
+
+---
+
+### `GET /api/bot/rede`
+
+Status da rede.
+
+---
+
+### `PUT /api/bot/rede`
+
+Atualiza status da rede.
+
+---
+
+### `POST /api/bot/toggle`
+
+Liga/desliga bot.
+
+---
+
+### `GET /api/bot/ciclo-info`
+
+Informações do ciclo de cobrança atual.
+
+---
+
+### `POST /api/whatsapp/resetar-sessao`
+
+Deleta sessão do Firebase Storage e força novo QR.
+
+**Response**:
+```json
+{ "ok": true, "mensagem": "Sessão resetada com sucesso" }
+```
+
+---
+
+## Cancelamentos
+
+### `GET /api/cancelamentos`
+
+Lista cancelamentos (mais recentes primeiro).
+
+**Query**: `status` (opcional), `paginar`, `cursor`
+
+**Teto e cursor** (`helpers/paginaCursor.js`): no máximo **200** itens por resposta.
+Sem parâmetro novo a resposta continua um **array**, como sempre foi. Com `?paginar=1`
+(primeira página) ou `?cursor=<id>` (próximas) a resposta vira
+`{ "itens": [...], "proximoCursor": "<id>" | null }` — `null` = acabou. Cursor que
+não existe → `400 { "erro": "cursor invalido" }`. Ao bater o teto sem paginar, o
+servidor loga um aviso (hora de paginar no painel).
+
+---
+
+### `POST /api/cancelamentos`
+
+Cria o pedido (`status: 'solicitado'`). Desde 08/12/2026 o cliente **não é apagado**:
+fica em `clientes` com `status: 'cancelado'` (fora do ciclo: sem cobrança, fora dos
+totais), `status_antes_cancelamento` e `cancelamento_id`. O pedido leva
+`cliente_mantido: true`. Pedido já aberto para o mesmo cliente →
+`200 { ok, id: <o mesmo>, ja_existia: true }`, sem aviso novo. Cliente já `cancelado`
+sem pedido aberto (pedido confirmado ou contrato) → `409 { codigo: 'ja_cancelado' }`.
+
+### `POST /api/cancelamentos/:id/confirmar`
+
+Só de pedido `solicitado` (senão `409 { codigo: 'pedido_fechado' }`). Cliente fica `cancelado`.
+
+### `POST /api/cancelamentos/:id/cancelar` (desistiu / "Reverter")
+
+Só de pedido `solicitado` (senão `409`). Se o cliente está cancelado **por este
+pedido**, volta pelo histórico: `bloqueado`/`isento` voltam como eram; `pago` só com
+registro pago no ciclo; `promessa` só com promessa pendente; senão `pendente`.
+Resposta `{ ok, status_cliente }` (`null` = cliente não foi mexido). Só pedido **sem**
+`cliente_mantido` (legado, de quando o pedido apagava) recria o cliente, no mesmo commit
+que fecha o pedido, com id fixo (o `cliente_id` original ou `legado-<pedido>`), e só se
+ninguém com o nome já voltou; resposta traz `cliente_recriado_id`.
+
+---
+
+### `DELETE /api/cancelamentos/:id`
+
+Remove o registro de um pedido **fechado**. Pedido `solicitado` → `409 { codigo: 'pedido_aberto' }`.
+
+---
+
+## Boas-Vindas
+
+### `POST /api/boas-vindas/enviar`
+
+Envia mensagem de boas-vindas para cliente.
+
+### `POST /api/boas-vindas/efi/previa`
+
+Corpo: `{ cliente_id }`. Resposta: `{ mensagens: [{ tipo: 'texto'|'pdf'|'link'|'instalacao', conteudo | nome_arquivo }], bloqueios: [] }`.
+Monta a partir do carne `ativo` mais recente (`efi_carnes`) e da cobranca de instalacao mais recente (`efi_cobrancas`, opcional).
+`bloqueios`: `sem_telefone`, `sem_carne` (com bloqueio, `mensagens` vem vazio). `404` se o cliente nao existe em `clientes`.
+
+### `POST /api/boas-vindas/efi/enviar`
+
+Corpo: `{ cliente_id, reenviar? }`. Envia 4 mensagens separadas, nesta ordem: texto, PDF do carne (documento), link do carne, boleto da instalacao (se houver).
+PDF: baixado com timeout de 20s e teto de 5 MB; se falhar, e pulado e o link segue.
+Resposta `200`: `{ ok, texto, pdf: {ok, erro?}|null, link, instalacao }`. `422` com `bloqueios`; `404` cliente inexistente;
+`409` `{ codigo: 'ja_enviada' }` (use `reenviar: true`) ou `{ codigo: 'em_andamento' }` (trava de 5 min em `clientes/{id}.boas_vindas_efi_lock`).
+Registra `log_bot` com `tipo: 'boas_vindas_efi'` e grava `clientes/{id}.boas_vindas_efi_em`.
+
+Cobranca automatica: cliente com `carne_origem: 'efi'` recebe o link da parcela aberta do ciclo cobrado (`ciclo_id`); sem ela, a aberta mais antiga com vencimento ate hoje+5d; sem nenhuma, a mensagem segue sem boleto e o `log_cobrancas` ganha `boleto_efi: false`.
+
+---
+
+## Alertas
+
+### `GET /api/alertas`
+
+Lista alertas.
+
+---
+
+### `POST /api/alertas/:id/reconhecer`
+
+Marca alerta como reconhecido.
+
+---
+
+## Backup
+
+### `GET /api/backup/clientes`
+
+Exporta clientes em JSON.
+
+---
+
+### `POST /api/backup/restore`
+
+Restaura clientes de backup.
+
+---
+
+## Migração
+
+### `POST /api/migracao/executar`
+
+Executa migração de planilha de clientes.
+
+---
+
+## Paginação
+
+### `GET /api/paginacao/:colecao`
+
+Paginação genérica.
+
+---
+
+## OLT Huawei (somente leitura)
+
+Leitura da OLT MA5680T por SSH (só comandos `display`; qualquer outro é recusado).
+Todas exigem JWT e **respondem `503 { ok:false, erro:"OLT desligada" }` enquanto `OLT_ENABLED` não for `true`**
+(variáveis `OLT_HOST`, `OLT_PORT`, `OLT_USER`, `OLT_PASS`, `OLT_ENABLED` no `.env`). A OLT atende vários POPs: o módulo
+nunca escreve, fala com ela um comando por vez e guarda o resultado em cache (60 s estado/sinal, 30 s alarmes).
+Não há varredura automática: a OLT só é consultada quando uma destas rotas é chamada.
+
+### `GET /api/olt/estado`
+
+Versão e placas.
+
+```json
+{ "ok": true, "versao": "MA5600V800R018C00", "patch": "SPH102", "produto": "MA5680T", "uptimeSegundos": 50054537,
+  "placas": [{ "slot": 7, "placa": "H806GPFD", "estado": "Normal", "gpon": true }] }
+```
+
+### `GET /api/olt/onu/:ident/sinal`
+
+`:ident` é `F-S-P-ID` (ex.: `0-7-0-3`) ou o serial de 16 caracteres hexadecimais. Devolve a ONU (estado, última causa de queda,
+distância), o sinal em dBm (`rxDbm`, `txDbm`, `oltRxDbm`; `null` se a ONU está offline) e o `diagnostico`
+`{ causa, explicacao, acao, categoria, faixaRx, limiaresConfirmados }` (energia do cliente, fibra do tronco, drop/conector,
+sinal fraco...). Os limiares de potência ainda são `limiaresConfirmados:false`.
+Erros: `400` ident inválido, `404` ONU inexistente, `502` OLT não respondeu, `503` desligada ou circuito aberto.
+
+### `GET /api/olt/alarmes`
+
+Alarmes ativos mais recentes (`display alarm active all`, limitado a algumas páginas): `{ ok, total, truncado, alarmes:[{ id, nivel, alarmId, tipo, nome, quando, parametros:{ frame, slot, pon, ontId } }] }`.
+
+## Gestão de clientes (somente leitura)
+
+Lê a cópia diária do SGP no Firestore (`sgp_contratos` + `sgp_clientes`, `sgp_pops`, `sgp_planos`, `sgp_onus`). Todas exigem autenticação e **nada escreve** no SGP, na OLT nem no banco. Toda consulta ao Firestore tem `limit`. `cobrado_pelo_painel` é o rótulo gravado na cópia a partir da lista do painel — **nunca** é inferido pelo POP.
+
+### `GET /api/gestao/clientes`
+
+Query: `pop` (nome, sem diferenciar caixa/acento, ou id), `busca` (nome, CPF, login, rua ou bairro; sem diferenciar caixa/acento), `status` (`ativo|suspenso|cancelado|outros`, sem diferenciar caixa), `cobrado` (`sim|nao`, rótulo da lista do painel), `cursor`, `limite` (1–100, padrão 50). Todos opcionais e combináveis.
+Resposta: `{ clientes:[{ id, id_cliente, nome, cpf, pop, plano, status, login, cobrado_pelo_painel, endereco, vencimento, onu }], proximoCursor, limite, varridos }`. Uma linha por contrato; `id` é o id do contrato. `proximoCursor` é `null` no fim da lista; mande-o de volta em `cursor`.
+- `endereco`: `{ logradouro, numero, bairro }` do contrato (ou do cliente, se o contrato não tem), ou `null`.
+- `vencimento`: dia de vencimento do contrato, ou `null`.
+- `onu`: `{ olt, slot, pon }` da ONU cujo `login` casa com o do contrato (cópia `sgp_onus`), ou `null`. Busca em blocos `in` de 30 só para as linhas da página.
+Sem `busca`, `status` nem `cobrado`, uma página lê só `limite` contratos. Com qualquer um deles, a filtragem é em memória sobre lotes de 100 (teto de 12 lotes por chamada): se a página sair curta mas vier `proximoCursor`, há mais para varrer.
+Erros: `400` (`pop_desconhecido`, `cursor_invalido`, `status_invalido`, `cobrado_invalido`).
+
+### `GET /api/gestao/clientes/contagem`
+
+Query: `pop` (opcional; sem ele, todos os POPs). Totais por status, calculados em memória sobre leitura capada (até 12 x 100 contratos, só `status` e `cobrado_pelo_painel`) e **cacheados** pela rodada da cópia (`sgp_espelho/ultima_rodada`), como `/metricas`. Sem rodada gravada, não cacheia.
+
+```text
+{ total, por_status:{ ativo, suspenso, cancelado, outros }, cobrados, nao_cobrados, lido_em, truncado?, cache }
+```
+
+`truncado:true` só aparece se a leitura bateu no teto antes do fim. `lido_em` é de quando o cálculo rodou (igual em respostas vindas do cache). Erro `400` `pop_desconhecido`.
+
+### `GET /api/gestao/clientes/agrupar`
+
+Query: `por` (obrigatório: `rua|bairro|pon`), `pop`, `status` (como acima). Mesma leitura capada (12 x 100 contratos).
+
+```text
+{ por, grupos:[{ chave, total, online:null, clientes:[{ id, nome, login, status }] }], total_grupos, total_clientes, truncado }
+```
+
+Ordenado por `total` decrescente. `chave` de `pon` é `olt/slot/pon`; quem não tem o dado cai em `sem_dado`. Teto de 100 grupos e 100 clientes por grupo (`total` é sempre o real). Erros: `400` (`por_invalido`, `status_invalido`, `pop_desconhecido`).
+
+- Com `REDE_ONLINE_ENABLED` desligada: `online` é sempre `null` (resposta igual à de antes).
+- Ligada (+1 leitura de `sessoes_agora/atual`), cada grupo ganha `online` (contratos do grupo com algum login online agora), `caidos_agora` (contratos com login ausente ou com queda aberta) e `online_em` (ISO da leitura): `{ chave, total, online, caidos_agora, online_em, clientes }`. Foto com mais de 15 min: `online:null`, `caidos_agora:null`, `online_em` = a data da foto velha (ou `null`).
+
+### `GET /api/gestao/cliente/:id`
+
+`:id` é o id do contrato (ou do cliente, que escolhe o primeiro contrato e lista os demais em `outros_contratos`).
+Resposta: `{ cliente, contrato:{ ..., pop, plano, status, login, logins }, outros_contratos, cobrado_pelo_painel, financeiro, conexao, tipo, onu, onu_sgp }`.
+
+- `financeiro`: boletos **ao vivo** do SGP (`titulos`, `total_titulos`, `resumo_abertos`), só do contrato da ficha. Se o SGP estiver fora: `{ disponivel:false, motivo:'sgp_indisponivel' | 'sgp_desligado' | 'sem_cpf' }`.
+- `conexao`: **da cópia** — `sgp_espelho/sessoes_ativas` (lista de logins com sessão PPPoE aberta, gravada pela rodada das 03:30). `{ disponivel:true, origem:'copia', conectado, atualizado_em }`; o dado tem até 24 h. Ao vivo o SGP só devolve o log de todas as sessões (~470), sem filtro por login, caro demais por clique. Antes da primeira rodada com este recurso: `{ disponivel:false, motivo:'sem_dado_de_sessao' }`.
+  Com `REDE_ONLINE_ENABLED=true` e foto de menos de 15 min: `{ disponivel:true, origem:'ao_vivo', conectado, visto_em, atualizado_em, ultima_queda }` — `visto_em` é a leitura atual (conectado) ou o último momento em que foi visto (caído); `ultima_queda` é `{ caiu_em, voltou_em, duracao_min, em_massa }` ou `null`. Foto velha: volta a resposta da cópia com `ultima_queda` junto. `ultima_queda` usa o índice composto `sessoes_eventos (login ASC, caiu_em DESC)`.
+- `tipo`: `'fibra'` se há ONU no SGP casando por login (ou o plano diz fibra), senão `'cabo'`.
+- `onu`: cabo → `null`. Fibra → `{ disponivel:true, estado, sinal, diagnostico, detalhe }` (leitura da OLT pelo serial) ou `{ disponivel:false, motivo }` com `olt_desligada` (OLT_ENABLED != true), `olt_sem_configuracao`, `olt_indisponivel`, `onu_nao_encontrada_na_olt`, `onu_nao_encontrada` (sem ONU no SGP), `onu_ambigua` (mais de uma ONU com o login), `serial_invalido`. A OLT desligada **não** gera erro.
+- `onu_sgp`: o cadastro da ONU na cópia (sem segredos), ou `null`.
+
+Erros: `400` `id_invalido`, `404` `nao_encontrado`.
+
+### `GET /api/gestao/pops`
+
+`{ pops:[{ id, nome, ativos, total, cobrados }] }`, por agregação `count()` (nenhum documento lido). `ativos` conta contratos com `status` ativo (`ativo`/`Ativo`/`ATIVO`/`1`); `cobrados` conta os marcados em `cobrado_pelo_painel` (a regra da cobrança, que não é o POP).
+
+### `GET /api/gestao/metricas`
+
+Números do Painel Cockpit por POP, todos da cópia diária do SGP (nenhuma chamada ao SGP ou à OLT).
+
+```text
+{ pops:[{ id, nome, online, ativos, suspensos, contratos, inadimplentes, valor_vencido, recebido_mes, pagamentos_mes }],
+  sem_pop?, totais:{ online, ativos, suspensos, contratos, inadimplentes, valor_vencido, recebido_mes, pagamentos_mes },
+  copia_em, sessoes_em, hoje, mes, tolerancia_dias, sem_dado:['quedas_hoje','onus_criticas','serie_online_24h'], truncado, cache }
+```
+
+- `online`: foto das sessões PPPoE ativas tirada na rodada da cópia (03:30), **não é tempo real** — `sessoes_em` diz de quando (com a coleta de rede ligada, ver abaixo). Sem foto: `null` (nunca 0). `totais.online` inclui sessão de login sem contrato conhecido.
+- `ativos`/`suspensos`/`contratos`: pelo `status` do contrato (`Ativo` / `Suspenso` / qualquer).
+- `inadimplentes`: contratos não cancelados com boleto `aberto` vencido há **mais de 5 dias** (`tolerancia_dias`); `valor_vencido` soma esses boletos (`valorCorrigido`, ou `valor`).
+- `recebido_mes`: boletos `pago` com `dataPagamento` no mês corrente (BRT). Só o que passou pelo SGP: baixa feita só no painel não entra.
+- `sem_pop`: só aparece se algum contrato ou pagamento não casou com POP.
+- Cache em memória até a cópia rodar de novo ou o dia virar (`cache:true`). A primeira chamada lê ~2 mil documentos e leva alguns segundos.
+- **Coleta de rede** (`REDE_ONLINE_ENABLED=true`; desligada, a resposta é idêntica à de cima). Fora do cache, +4 leituras (`sessoes_agora/atual`, `sessoes_serie` de hoje e de ontem, `config/rede_sinal_turno`):
+  - `online_origem`: `'ao_vivo'` quando a foto de 5 em 5 min tem menos de 15 min — aí `totais.online` e `pops[].online` vêm dela e `online_em` é a hora da leitura; senão `'copia'` (foto das 03:30, `online_em` = `sessoes_em`).
+  - `quedas_hoje` (número) e `pops[].quedas_hoje`: quedas confirmadas hoje (BRT). Saem de `sem_dado` quando a coleta gravou o dia.
+  - `serie_online_24h`: `[{ em, total, por_pop }]` em ordem, baldes de 5 min das últimas 24 h (hoje + ontem). Rodada que falhou **não tem balde** (buraco no gráfico, nunca 0).
+  - `onus_criticas` (número), `onus_criticas_em` e `pops[].onus_criticas`: ONUs com rx < -27 ou > -8 dBm na última coleta de sinal (até 48 h).
+  - `sem_dado` lista só o que ainda não tem fonte.
+
+## ONUs da OLT (via SGP)
+
+### `GET /api/fttx/onus` — `rede.ver`
+Lista das ONUs da OLT, lida do SGP (cópia em memória de 60 s; `?fresco=1` ignora a cópia), com o
+cliente casado pelo login (`_cliente`). **Sem senha:** `password`, `wifi_password*`, `onu_login`,
+`onu_password` e `onu_cmd` saem antes da cópia (v1.16.1).
+
+Sem `pagina` na query devolve a lista inteira (`{ total, resumo, onus }`). Com `pagina`, filtra,
+ordena e pagina no servidor:
+
+| Parâmetro | Valores | Padrão |
+|---|---|---|
+| `pagina`, `por_pagina` | inteiros; `por_pagina` máx. 200 | 1, 50 |
+| `busca` | nome, login, serial, descrição, `pon 7/0` | — |
+| `pon` | `slot/pon`, ex. `7/0` | — |
+| `sinal` | `ok` (≥ −25 dBm) · `atencao` (−25 a −27) · `critico` (< −27 ou > −8, saturado) · `sem` | — |
+| `cliente` | `com` · `sem` (sem cliente casado) | — |
+| `ordem` | `recentes` (por `date_created`) · `sinal` (pior primeiro) · `pon` | `recentes` |
+
+Resposta paginada: `{ onus, total, total_geral, pagina, paginas, por_pagina, pons, resumo, idadeMs }`.
+
+Dois filtros valem **com ou sem** `pagina` e recortam a lista **antes** de tudo, então `total`,
+`total_geral`, `paginas`, `pons` e `resumo` contam só o recorte:
+
+| Parâmetro | Valores | O que faz |
+|---|---|---|
+| `pop` | nome (`OURO-PE`), nome curto (`OURO`) ou id do `sgp_pops`, sem caixa/acento | Só ONUs cujo POP (login → contrato, ou a PON, pelo mesmo resolvedor do escopo de acesso) é esse. ONU sem POP conhecido só aparece sem o filtro. Usuário com POP restrito continua vendo só o dele: pedir outro POP devolve lista vazia. |
+| `fora` | `1` / `true` | Só ONUs cujo login tem queda aberta agora (ausente na última rodada ou evento sem `voltou_em`), da memória da coleta de rede; sem o coletor no processo, do `sessoes_agora/atual` se lido há ≤ 15 min. A resposta ganha `fora_origem: 'memoria' \| 'espelho' \| 'sem_coleta'` (`sem_coleta` = lista vazia por falta de dado, não por ninguém fora). |
+
+Faixa `critico` desde 08/12/2026: abaixo de −27 dBm (era −28), igual às ONUs críticas de `/api/gestao/rede/onus-criticas`.
+
+## Rede: online, quedas e sinal (somente leitura)
+
+Coleta em `services/redeOnline.js` (sessões a cada 5 min) e `services/redeSinal.js` (sinal às 11h/23h BRT); leitura em `services/gestao/rede.js`. Plano: `.specs/planos/online-e-quedas.md`. **Nasce desligada** (`REDE_ONLINE_ENABLED`); nada aqui chama rota de escrita do SGP. Mesma autenticação de todo `/api/*`. Nenhuma sessão guarda IP, MAC ou senha: só login e horários.
+
+Regras da queda: some numa rodada boa → ausente; segue sumido na rodada boa seguinte → queda confirmada (`caiu_em` = última vez visto, ±5 min). Rodada que falha não muda nada. Lista vazia ou queda > 40% é lida de novo 60 s depois e só vale se as duas baterem. Mais de 20 min sem rodada boa → a próxima é linha de base (ninguém cai pelo buraco). Cair de novo até 30 min depois de voltar reabre o mesmo evento (`oscilacoes`). `em_massa`: ≥ 5 quedas na mesma PON, ou > 40% do POP, no mesmo instante. Rua não é mais grupo (08/12/2026: o endereço do cadastro erra muito); a PON leva `rua_provavel` = o logradouro (normalizado, com bairro) que mais se repete entre **todos** os clientes dela no mapa, e `rua_fracao:{ qtd, total }`.
+
+Aviso no WhatsApp (`REDE_ALERTA_ZAP_ENABLED=true`, além da coleta): queda em massa confirmada manda **uma** mensagem aos `ADMIN_PHONE` (técnicos de `REDE_ALERTA_TECNICOS` só com `REDE_ALERTA_TECNICOS_ZAP=true`) — POP ou PON ("PON 7/2 (OURO-PE) caiu: 25 clientes — maioria cadastrada na Rua X (Bairro)"), quantos caíram, hora e a lista "Nome (login)" dos clientes/PPPoE fora, até 15) e outra quando ≥ 80% do grupo volta (tempo fora, "foi só uma queda rápida" até 15 min, e quem ainda está fora). O nome vem do mapa em memória e não é gravado em `sessoes_eventos`. Um aviso por grupo por queda (estado em `sessoes_agora/atual.alertas`); nunca de rodada falha nem de linha de base. WhatsApp desconectado: pula e loga (a volta também não é avisada).
+
+### `GET /api/gestao/rede/quedas`
+
+Query: `dia` (`AAAA-MM-DD`, padrão hoje BRT), `pop` (nome, sem diferenciar caixa/acento), `por` (`pon` padrão, `rua`, `pop`), `abertas` (`1`/`true`). Lê `sessoes_eventos where dia == X limit 1000`.
+
+Com `abertas=1`: só as quedas **abertas agora** (sem `voltou_em`), de qualquer dia (quem caiu 23:50 não some à meia-noite); `dia` é ignorado e volta `null`. Os ids vêm da memória do coletor se ele roda no processo, senão do `sessoes_agora/atual` (1 leitura), e os docs por `getAll` em lotes de 100 (até 1000). Evento que já voltou ou expirou (`fechado_por`) fica de fora. Agrupamento, `pop` e `rua_provavel` iguais. A resposta ganha `abertas: true`, `origem: 'memoria' | 'memoria_velha' | 'espelho' | 'espelho_velho' | 'sem_coleta'`, `obsoleto` e `lido_em` (hora da foto usada). `obsoleto: true` = a foto tem mais de 15 min (coleta parada ou falhando) ou não existe: o painel deve mostrar "dados velhos". O resultado fica em cache em memória por (foto, `pop`, `por`): muda uma vez por rodada da coleta; `obsoleto` é recalculado a cada chamada.
+
+```text
+{ dia, por, [abertas, origem, obsoleto, lido_em], total, abertos, em_massa, truncado,
+  grupos:[{ chave, total, abertos, em_massa,
+            eventos:[{ id, login, contrato_id, pop, pon, rua, bairro, rua_provavel, rua_fracao, caiu_em, confirmada_em, voltou_em, duracao_min, oscilacoes, em_massa }],
+            rua_provavel, rua_fracao }] }
+```
+
+`rua_provavel` (`"Rua X (Bairro)"` ou `null`) e `rua_fracao` (`{ qtd, total }` ou `null`: quantos clientes da PON inteira estão cadastrados nessa rua) só vêm preenchidos nos grupos de `por=pon`; nos de `rua`/`pop`, `null`. Vêm dos eventos (gravados desde 08/12/2026); evento antigo usa o mapa em memória da coleta, se ela roda; senão `null`. Rua que não se repete (menos de 2 clientes) = `null`.
+
+Grupos por `total` decrescente; eventos do mais recente pro mais antigo. Sem o dado do agrupamento: `chave:'sem_dado'`. `chave` de `rua` é `"Rua (Bairro)"`. `abertos` = sem `voltou_em`. Erros: `400` `dia_invalido`, `por_quedas_invalido`.
+
+### `GET /api/gestao/rede/onus-criticas`
+
+Query: `pop` (opcional). Última coleta de sinal (2 leituras).
+
+```text
+{ disponivel:true, turno, coletado_em, fonte:'sgp'|'olt', total_onus, criticas, atencao, degradadas, sem_sinal,
+  limites:{ critico_min:-27, critico_max:-8, atencao_min:-25, degradou_db:3 },
+  onus:[{ serial, login, pon, pop, rx, tx, olt_rx, nivel:'critico'|'degradou'|'atencao' }] }
+```
+
+Só as ONUs fora do normal entram em `onus` (crítico, depois degradou, depois atenção; pior rx primeiro). `degradou` = caiu ≥ 3 dB contra a mediana das 7 coletas anteriores. ONU sem `info_rx` conta em `sem_sinal`, nunca em crítico. Sem coleta ainda: `{ disponivel:false, motivo:'sem_coleta', limites }`.
+
+### `GET /api/gestao/cliente/:id/sinal`
+
+Últimas 14 coletas (7 dias) da ONU do cliente, do mais velho pro mais novo. Casa pelo serial da ONU (`sgp_onus` pelo login) ou, sem ele, pelo login gravado na coleta.
+
+```text
+{ disponivel:true, serial, login, pontos:[{ turno, em, rx, tx, olt_rx, nivel }], limites }
+```
+
+Sem login: `{ disponivel:false, motivo:'sem_login', limites }`; cabo/sem ONU: `{ disponivel:false, motivo:'sem_onu', limites }`. Erros: `400` `id_invalido`, `404` `nao_encontrado`.
+
+### `GET /api/gestao/rede/estado`
+
+Saúde da coleta (2 leituras):
+
+```text
+{ habilitado, alerta_whatsapp, lido_em, ultima_ok_em, fresco, total, ausentes, quedas_abertas, alertas_ativos,
+  falhas_seguidas, ultima_falha:{ em, motivo }|null, gravacoes_hoje, sinal:{ turno, coletado_em, criticas, sem_sinal }|null,
+  central:{ habilitado, ok:true|false|null, desde, ultimo_ping_ms, atualizado_em, ultimo_evento:{ caiu_em, voltou_em, duracao_min }|null } }
+```
+
+`central` = vigia da central por ping (`services/vigiaCentral.js`, `VIGIA_CENTRAL_ENABLED`): `ok:null` = sem leitura (desligado ou recém-ligado); `desde` = início do estado atual (para `ok:false`, a primeira falha); `ultimo_ping_ms` = tempo da última resposta. Da memória quando o vigia roda no processo; senão do espelho `rede_vigia/central` (+1 leitura).
+
+`fresco` = última leitura boa há menos de 15 min. `ultima_falha.motivo`: `sem_resposta`, `http_NNN`, `nao_json`, `resposta_vazia`, `formato_inesperado`, `espera_no_portao` (mais de 2 min na fila do SGP), `queda_brusca_nao_confirmada`, `erro_leitura`. `gravacoes_hoje` conta as gravações da coleta no dia (BRT).
+
+### Coleções
+
+- `sessoes_agora/atual`: `{ logins, total, por_pop, ausentes:{login:visto_ISO}, ausentes_brusca, eventos:{login:{id,caiu_em,voltou_em,oscilacoes}}, alertas, lido_em, ultima_ok_em, falhas_seguidas, ultima_falha, gravacoes_hoje, gravacoes_dia }`.
+- `sessoes_serie/{AAAA-MM-DD}`: `{ dia, b:{ "HHMM":{ t, p:{POP:n} } }, quedas, quedas_por_pop }`.
+- `sessoes_eventos/{login}_{caiu_em}`: o evento (campos de `/rede/quedas`, mais `dia` e, se fechou depois de um buraco, `volta_apos_buraco:true`).
+- `onu_sinal_hist/{AAAA-MM-DD}_{11|23}`: `{ dia, turno, coletado_em, fonte, onus:{ serial:[rx, tx, olt_rx, login, pon, pop] }, total, criticas, atencao, degradadas, sem_sinal, degradou:[serial] }`.
+- `rede_vigia/central`: espelho do vigia da central `{ ok, desde, ultimo_ping_ms, atualizado_em, falhas_seguidas, evento:{ caiu_em, voltou_em, duracao_min, avisado, tentativas, oscilacoes }, avisos_dia }` (grava na mudança e de 10 em 10 min).
+- `config/rede_sinal_turno`: reserva do turno + ponteiro `{ turno, ultimo, coletado_em, criticas, criticas_por_pop, sem_sinal }`.
+- Retenção (limpeza das 03h, `where dia < corte limit 500`): eventos 180 dias, série 90, sinal 365.
+
+---
+
+## Ações do técnico pela ficha (Fase D, `routes/rede.js`)
+
+Plano: `.specs/planos/acoes-do-tecnico.md`. Toda escrita vai pela API do SGP (nunca direto na OLT/NAS),
+grava **intenção antes** na auditoria (`auditar: 'rede'`), é confirmada por **leitura de volta** e
+**nunca é reenviada**. Reset/desautorizar/autorizar ONU continuam em `/api/fttx/*`.
+
+Travas (`services/redeGuarda.js`), na ordem: só pessoa com login (token legado e emergência = 403
+`pessoa_obrigatoria`; nas rotas `/api/fttx/*` o legado segue aceito enquanto `ACEITAR_TOKEN_LEGADO`
+não for `false`, emergência não); `REDE_ACOES_ENABLED` (503 `rede_desligada`, só derrubar/MAC/senha);
+`REDE_ACOES_SO_DONO` (403 `so_dono`, só nas rotas `/api/rede/*`); `REDE_ESCRITA_POPS` (403
+`pop_sem_escrita`); disjuntor global (503 `rede_pausada`, > 20 escritas em 10 min pausa 30 min e avisa
+o dono; estado em `config/disjuntor_rede`, sobrevive a restart). Login de rede = `servicos[].login` (PPPoE),
+nunca o `contratoCentralLogin`; **login que não é do contrato = 404, inclusive para o dono**. Mesma
+`chave` com pedido diferente = 409 `chave_reutilizada`.
+
+### `GET /api/rede/servico/:contratoId[?login=]` — `rede.ver`
+
+Prévia da gaveta "Conexão agora" (lê ao vivo, `Cache-Control: no-store`):
+
+```text
+{ ok, contrato:{ id, pop, popId, cliente }, login, logins:[...], onu:{ onuId, serial, slot, pon, login, rx }|null,
+  sessao:{ disponivel, online, desde, ip, mac, nas, sessoes }|{ disponivel:false, motivo },
+  servico:{ disponivel, id, mac }|{ disponivel:false, motivo },
+  acoes:{ derrubar, reset, mac, desautorizar, autorizar, senha } }   // cada: { estado:'pode'|'pedir'|'nao', motivo, esperaS? }
+```
+
+`motivo` do `nao`: `sem_permissao`, `pessoa_obrigatoria`, `rede_desligada`, `so_dono`, `pop_sem_escrita`,
+`rede_pausada`, `onu_desligada`, `offline`, `cedo_demais`, `sem_login`, `sem_onu`, `ja_tem_onu`,
+`sessao_indisponivel`, `servico_indisponivel`. 404 = contrato fora da cópia/do POP; 502 = SGP mudo.
+
+### `POST /api/rede/sessao/derrubar` — `rede.derrubar_sessao`
+
+Corpo `{ contratoId, login, motivo?, chave }` → `202 { ok, job, reaproveitado }`. Antes de enviar, o login é
+conferido nos serviços ao vivo do contrato (404 `servico_nao_encontrado`, 409 `servico_ambiguo`). 409 `ja_offline` (nada
+enviado), 409 `cedo_demais` (1 por login a cada 2 min), 429 `limite_pessoa` (10 por pessoa em 10 min),
+409 `ja_em_andamento`, 502 `sgp_indisponivel`. Job: confirmado quando a sessão antiga some do
+`radacct/list`; `resultado.reconectou` + IP quando uma nova aparece.
+
+### `POST /api/rede/servico/mac` — `rede.trocar_mac`
+
+Corpo `{ contratoId, login, mac | limpar:true, confirmacao, motivo (3–200), derrubarDepois=true, chave }`.
+`confirmacao` = 4 últimos do MAC novo, ou `LIMPAR`. → `202 { ok, job, antes:{ mac } }` (`antes.mac` é o
+"voltar ao MAC anterior", mesma rota). 400 `mac_invalido`/`confirmacao_invalida`, 409 `mac_igual`,
+429 `limite_pessoa` (5 por pessoa/hora), 404 `servico_nao_encontrado`. SGP: `change_mac`/`mac_delete`.
+
+### `POST /api/rede/servico/senha` — `senha_pppoe.ver`
+
+Corpo `{ contratoId, login, motivo? }` → `{ ok, login, senha, mostrarPorS: 30 }`, `Cache-Control: no-store`.
+Lida ao vivo, nunca gravada; a auditoria registra quem/quando/qual contrato e nunca a senha. 10 por pessoa em
+10 min: a 11ª = 429 `limite_pessoa` e aviso ao dono (1x por janela).
+
+## Bloqueio de verdade (fatia 1, `.specs/planos/bloqueio-de-verdade.md`)
+
+`:contratoId` = id do contrato do SGP (o da ficha). Estado em `bloqueios/{contratoId}`. Nenhuma resposta traz
+senha, a cifrada nem a impressao. Flags (`.env.example`): `BLOQUEIO_REAL_ENABLED` e `BLOQUEIO_SO_LOGINS` travam
+**so o bloquear**; desbloquear precisa so de `BLOQUEIO_CHAVE` e do SGP. Estas rotas nao entram no recorte de POP
+da lista do painel: o POP e o do contrato (copia do SGP).
+
+`estado` = `{ contrato_id, login, nome, estado: 'bloqueando'|'bloqueado'|'desbloqueando'|'liberado'|'falhou'|'conferir',
+bloqueado_em, bloqueado_por, motivo, origem: 'painel'|'promessa_vencida', queda_confirmada, promessa_ate,
+aguarda_promessa, liberado_em, liberado_por, liberado_motivo: 'manual'|'promessa'|'pagou'|'descartado',
+senha_guardada, alerta, ultimo_erro, atualizado_em }`. `falhou` = troca nao confirmada; `conferir` = a senha do
+SGP nao e a nossa nem a original. Nos dois a original continua guardada.
+
+### `GET /api/clientes/:contratoId/bloqueio` — `clientes.ver`
+
+→ `{ ok, ligado, motivo_desligado, desbloqueio_disponivel, pode_bloquear (permissao + POP), restrito_a_teste,
+logins: [{ login, liberado }], bloqueio: estado|null }`. Contrato fora do POP do usuario = 404.
+
+### `POST /api/clientes/:contratoId/bloqueio` — `cliente.bloquear` (auditada como rede)
+
+Corpo `{ login?, motivo? }`. → `{ ok, estado, ja_estava?, aviso? }`. Recusas: 503 `bloqueio_desligado` ·
+403 `login_fora_do_teste` · 404 · 400 `login_obrigatorio` · 409 `em_andamento` | `outro_login_bloqueado` |
+`conferir` · 502 `sgp_recusou` | `nao_confirmado` | `sgp_indisponivel`.
+
+### `POST /api/clientes/:contratoId/desbloqueio` — `cliente.bloquear` (auditada como rede)
+
+Corpo `{ motivo? }`. Devolve a original so se a senha do SGP ainda e a nossa (comparacao normalizada); senao
+409 `conferir`: nada e sobrescrito, a cifrada fica e o dono e avisado. → `{ ok, estado, ja_estava? }`.
+
+### `POST /api/clientes/:contratoId/bloqueio/descartar-senha` — `cliente.bloquear` (auditada como rede)
+
+Corpo `{ motivo }` (3 a 200). So em `conferir`/`falhou`: apaga a senha guardada e marca liberado. 409 `nada_a_descartar`.
+
+### Efeitos em outras rotas e timers
+
+- `POST /api/promessas` **com `cliente_id`** (nunca por nome): se o cliente tem bloqueio ativo, a data precisa
+  estar entre hoje e hoje + `BLOQUEIO_PROMESSA_MAX_DIAS` (30), senao 400 `data_promessa_invalida` e nada e
+  gravado. A rota responde na hora com `desbloqueio: 'pendente'` e o desbloqueio roda em segundo plano
+  (bloqueado → libera; ja liberado por promessa → atualiza `promessa_ate`; em andamento → aplica no fim).
+  Repetir o mesmo pedido em 10 min devolve a mesma promessa (`repetida: true`).
+- Timer de 15 min + 09:00:30 BRT: libera quem pagou **depois do bloqueio** (baixa com `pago_em` posterior, ou
+  SGP sem titulo vencido e com pagamento desde o dia do bloqueio, titulos por `cpfcnpj` filtrados pelo
+  `clienteContrato`); a partir das 9h do dia seguinte ao prazo, rebloqueia quem nao pagou e avisa o dono.
+  Leitura que falha pula o contrato; reivindica com o `seq` lido.
+
+### `GET /api/rede/job/:id`, `GET /api/rede/jobs` — `rede.ver`
+
+`job = { id, tipo:'derrubar'|'mac', estado, contratoId, login, pop, motivo, criadoEm, terminadoEm, duracaoMs,
+mensagem, resultado, antes, depois, usuario_nome }`; estados `aceito → enviado → confirmado |
+confirmado_com_alerta (MAC trocou, mas outro campo do serviço mudou: o dono é avisado) | nao_confirmado | erro |
+indeterminado`. Coleção `log_rede`. `/jobs` traz também `disjuntor`. SSE: evento `rede`.
+
+### Mudanças em `/api/fttx/*` (D2)
+
+`motivo` (3–200) em `desautorizar` e `autorizar`: exigido só com `FTTX_MOTIVO_OBRIGATORIO=true` (400
+`motivo_invalido`); com o padrão `false`, sem motivo o job e a auditoria (`motivo_acao`) registram `(sem motivo —
+painel antigo)`. Reset 1 por ONU a cada 5 min (409 `cedo_demais`) e **confirmado pela lista** (duas leituras seguidas
+fora seguidas de uma de pé — o job fica `enviado` até 5 min); jobs gravam `motivo`, `pop`, `chave` e `hash`. Sem
+"só dono" nestas rotas; entrada de emergência = 403; disjuntor só conta (barra só com `REDE_DISJUNTOR_ONU=true`).
+Mesma `chave` com outro alvo = 409 `chave_reutilizada`; Firestore fora ao conferir chave/recarga = 503
+`conferencia_indisponivel` (nada enviado).
+
+---
+
+---
+
+## ⚠️ Códigos de Erro
+
+| Código | Descrição |
+|--------|-----------|
+| 200 | OK |
+| 201 | Created |
+| 204 | No Content |
+| 400 | Bad Request — dados inválidos |
+| 401 | Unauthorized — sem token, token inválido/expirado ou sessão revogada |
+| 403 | Forbidden — sem permissão (`codigo`: precisa_permissao, sem_permissao, pop_negado, trocar_senha) |
+| 404 | Not Found |
+| 500 | Internal Server Error |
+| 503 | Service Unavailable — bot offline |
+
+---
+
+**Última atualização**: 2026-05-09
+---
+
+## IA assistente no WhatsApp (somente leitura)
+
+Não é rota HTTP: é um assistente dentro do WhatsApp (`services/iaWhatsapp/`). **Nasce desligado**: com
+`IA_WHATSAPP_ENABLED` ausente ou `false` o comportamento do bot é exatamente o de antes.
+
+- **Quem usa:** só números do `ADMIN_PHONE`. Qualquer outro número é ignorado (sem resposta). Grupo e áudio ficam de fora.
+- **Como usa:** o admin manda `!bot` (abre sessão de 15 min, renovada a cada mensagem); depois fala em linguagem natural.
+  `!sair` ou 15 min parado fecha. Estado em `ia_sessoes/<numero>`.
+- **O que faz (só leitura):** `consultarCliente`, `statusConexao` (RADIUS), `statusOnu` (OLT; cabo avisa que é cabo),
+  `diagnosticoQueda` (OLT), `resumoCliente`. Pagamento/boleto vem do SGP **ao vivo**; cadastro vem da cópia (`sgp_clientes`).
+  Cliente ambíguo: a IA lista e pergunta. Para a ONU ao vivo é preciso `OLT_ENABLED=true`; sem ela, cai na cópia (`sgp_onus`).
+- **Variáveis (`.env`, nunca no repo):** `IA_WHATSAPP_ENABLED`, `ANTHROPIC_API_KEY`, `IA_TETO_USD` (padrão 90). Modelo: `claude-sonnet-5-5`.
+- **Teto de custo:** gasto acumulado em `config/ia_custo` (`gasto_usd`, `teto_usd`, `desligada`). Ao chegar no teto a IA desliga e o
+  `alertaService` avisa. Para religar: zerar `gasto_usd` e pôr `desligada: false` nesse documento.
+- **Auditoria:** cada interação em `ia_logs` (número, pergunta, ferramentas, resposta, custo, tokens). A chave da API nunca é gravada.
+
+---
+
+## Planos e carnê Efí (`routes/efi-carne.js`, issue #42)
+
+Mesma autenticação de todo `/api/*`. Lógica em `services/efi/carneFluxo.js` e `services/efi/planos.js`. A Efí nasce **desligada** (`EFI_ENABLED`): sem ela, as rotas que criam respondem 503 e `simular` continua funcionando (nunca chama a Efí). Valores sempre em centavos; datas `AAAA-MM-DD` (BRT).
+
+### Planos (coleção `planos`)
+- `GET /api/planos` → `{ planos: [{ id, nome, tipo, velocidade_mb, valor_centavos, ativo, origem_sgp_id?, atualizado_em }] }` (até 100).
+- `POST /api/planos` `{ nome, tipo: 'fibra'|'cabo', valor_centavos (inteiro > 0), velocidade_mb?, ativo? }` → 201 com o plano. Inválido: 400 `{ erro, detalhes[] }`.
+- `PUT /api/planos/:id` (campos parciais, mesma validação) → 200 | 404.
+- Carga inicial: `node scripts/seedPlanos.js` (dry-run) / `--gravar` (copia `sgp_planos`; nunca sobrescreve plano com o mesmo `origem_sgp_id`).
+
+### `POST /api/efi/carne/simular`
+Body `{ cliente_id, plano_id?, valor_centavos?, parcelas (2..12), primeiro_vencimento?, sem_carne_sgp_confirmado? }`. Resposta:
+`{ cliente_id, plano_id, plano_nome, valor_centavos, primeiro_vencimento, continua_depois_de, parcelas: [{ parcela, competencia: 'AAAA-MM', ciclo_id: 'MM-AAAA', vencimento }], pendencias: [{ campo, bloqueia, mensagem }], bloqueado }`.
+1ª parcela = próxima ocorrência de `dia_vencimento` (padrão 10; dia 30/31 cortado no fim do mês) depois de hoje. Cliente com título SGP aberto e futuro começa no mês seguinte ao último (`continua_depois_de`); com carnê Efí `ativo`, começa no mês seguinte à última competência dele (`continua_depois_de_efi`, 'AAAA-MM'). `motivo` `novo` (padrão) com carnê Efí ativo bloqueia (`carne_efi_ativo`: use renovação ou troca). Competência/ciclo saem do **índice** da parcela. Bloqueiam: CPF ausente/inválido, nome sem sobrenome, sem telefone, valor ausente e cliente sem `sgp_contrato` enquanto o dono não mandar `sem_carne_sgp_confirmado: true` (sem o vínculo não dá pra saber se já existe carnê do SGP); e-mail ausente só avisa. O contrato é procurado em `sgp_titulos` como número e como texto.
+
+### `POST /api/efi/carne`
+Mesmo body + `chave` (uuid gerado pelo painel) e `motivo?` (`novo`|`renovacao`|`avulso`). 201 com o doc de `efi_carnes`. Erros: 400 validação · 422 `bloqueado` (com `pendencias`) ou `recusado` · 409 `em_andamento` / `ja_criada` / `chave_usada` · 502 `incerto` (reserva `incerta` + alerta; nunca repete sozinho) · 503 `efi_desligada` (reserva liberada). O cliente só ganha `carne_origem:'efi'`, `valor_mensalidade` e `plano_id` depois do sucesso.
+
+### `POST /api/efi/instalacao`
+`{ cliente_id, valor_centavos, vencimento, descricao?, chave }` → 201 com o doc de `efi_cobrancas`. Mesmos erros/reserva.
+
+### `POST /api/efi/reserva/:chave/conferir`
+Só para reserva `incerta` (ou `reservada` há mais de 5 min: queda no meio, tratada como `incerta`). Procura na Efí por `custom_id` (nunca cria): achou → finaliza como sucesso `{ encontrado: true, carne|cobranca }`; não achou → reserva `falhou` `{ encontrado: false }` (gerar de novo com **chave nova**). Alerta resolvido nos dois casos. 409 se a reserva não está `incerta`. Se a chave é de uma **troca** que ficou incerta (o carnê antigo fica com `substituicao_incerta` e toda nova troca/cancelamento nele dá 409 `substituicao_incerta`): achou → termina a troca (`troca`: antigo `substituido`, futuras canceladas); não achou → antigo destravado e intacto.
+
+### `GET /api/efi/cliente/:id/carnes`
+`{ carnes: [...], cobrancas: [...] }` (até 20 de cada).
+
+### Troca de plano/preço/vencimento (issue #48, `services/efi/substituicao.js`)
+`POST /api/efi/carne/:id/substituir/simular` e `POST /api/efi/carne/:id/substituir`. Body `{ motivo: 'troca_plano'|'troca_preco'|'troca_vencimento', plano_id? | valor_centavos? | dia_vencimento?, parcelas (2..12), chave (uuid), cliente_id? }` (`troca_plano` exige `plano_id`, `troca_preco` exige `valor_centavos`, `troca_vencimento` exige `dia_vencimento` 1..31 e mantém o valor do carnê antigo). O carnê `:id` precisa estar `ativo` (409 `carne_nao_ativo`); `cliente_id`, se mandado, tem que ser o dono (403).
+- **simular** nunca chama a Efí: usa o gravado. `{ carne_id, dados_de, aviso, competencia_inicio, cancelar: [parcela], manter: [parcela], gerar: <resposta de /carne/simular>, dia_vencimento_novo, bloqueado }`.
+- **substituir**: relê o carnê antigo na Efí; o novo começa na 1ª competência não paga, a vencer (data estritamente depois de hoje; senão vai pro mês seguinte e a parcela do mês fica no antigo); parcela vencida e não paga **fica** (dívida). **Gera o novo primeiro** (mesma reserva/idempotência do `POST /api/efi/carne`, `motivo` = a troca, `substitui` = id antigo). Falhou/incerto → erro do gerar (422/502/503…) e o antigo fica intacto. Só depois: antigo vira `substituido` (`substituido_por`) e cada parcela dele com competência ≥ início do novo, ainda em aberto, é cancelada na Efí e marcada `cancelado_substituicao`. Falha de cancelamento → `alertas_efi` `{ tipo: 'cancelamento_pendente', carne_id, parcela, competencia, mensagem }` (o cliente fica com 2 boletos no mês) e segue com as demais. `dia_vencimento` do cliente só muda depois do sucesso.
+- 201 `{ retomado: false, novo: <doc efi_carnes>, substituido: { id, status, substituido_por, cancelados[], falhas[], mantidas[] }, dia_vencimento_atualizado }`. Mesma `chave` de novo → 200 com `retomado: true`: não gera nem recancela, só termina o que faltou.
+- Outros erros: 422 `nada_a_substituir`; 422 `pagamento_intercalado` (há parcela paga depois de uma em aberto: o novo repetiria o mês; resolver à mão); 502 se a Efí não responde na releitura (nada é alterado).
+
+### Cancelar parcelas do cliente (issue #48)
+- `POST /api/efi/cliente/:id/cancelar-parcelas/simular` (sem Efí) → `{ cliente_id, aviso, carnes: [{ carne_id, dados_de, cancelar[], manter_vencidas[] }], total_a_cancelar }`: parcelas dos carnês `ativo` com vencimento de hoje em diante e não pagas.
+- `POST /api/efi/cliente/:id/cancelar-parcelas` `{ confirmar: true }` (sem isso, 400) → `{ cliente_id, carnes: [{ carne_id, status: 'ativo'|'cancelado', cancelados[], falhas[], mantidas_vencidas[], erro? }], cliente_cancelado_no_painel: false }`. Relê cada carnê na Efí antes (se a Efí não responde, aquele carnê não é tocado e vem `erro`); cancela exatamente as futuras; parcela marcada `cancelado_cliente`; carnê vira `cancelado` quando nada em aberto sobra (dívida vencida mantém `ativo`); falha → alerta `cancelamento_pendente`. **Não cancela o cliente no painel** (ato manual separado).
+
+---
+
+## Conciliação dos carnês Efí (`routes/efi-conciliacao.js`, issue #44)
+
+Mesma autenticação de todo `/api/*`. Lógica em `services/efi/conciliacao.js`; a baixa em si é a função comum `services/baixaService.js` (`aplicarPagamento`, a mesma do sync do SGP). Roda sozinha a cada 15 min e antes de cada disparo de cobrança, só com `EFI_ENABLED=true`.
+
+### `GET /api/efi/conciliacao/status`
+
+```json
+{
+  "conciliacao": {
+    "ultima_em": "2026-12-05T13:00:00.000Z",
+    "tentativa_em": "2026-12-05T13:00:00.000Z",
+    "carnes": 12, "consultados": 10, "aplicadas": 1, "dobro": 0, "erros": 0, "falhas": []
+  },
+  "alertas_abertos": 0,
+  "alertas_abertos_teto": false,
+  "rodando": false
+}
+```
+
+`conciliacao` é `config/efi_conciliacao` (`null` antes da primeira rodada). `ultima_em` só anda quando a Efí respondeu; `tentativa_em` anda sempre. `alertas_abertos` conta `alertas_efi` com `resolvido == false` até 50 (`alertas_abertos_teto: true` quando bateu no teto). Tipos de alerta: `pago_em_dobro`, `conciliacao_parada`.
+
+### `POST /api/efi/conciliacao/rodar`
+
+Roda uma rodada agora e responde com o resultado (pode levar dezenas de segundos: as chamadas à Efí são em sequência, com pausa). Se já houver uma rodada em curso, espera por ela e devolve o resultado dela (`reaproveitado: true`).
+
+| Código | Quando |
+|---|---|
+| 200 | `{ em, carnes, consultados, aplicadas, ja_aplicadas, dobro, erros, falhas[] }` |
+| 503 | `{ "erro": "efi_desligada" }` ou `{ "erro": "efi_sem_configuracao" }` |
+
+---
+
+## Baixa manual e liquidação na Efí (issue #47)
+
+Rotas: `POST /api/clientes/:clienteId/historico/:ref/pagar` (`ref` = `MM/AAAA` codificado), `POST /api/promessas/:id/pago`, `POST /api/admin/baixa-retroativa`, `POST /api/clientes/:clienteId/historico/:ref/reverter`, `GET /api/efi/cliente/:id/parcela-do-ciclo`. Lógica em `services/baixaManual.js`; as três baixas passam por `baixaService.aplicarPagamento` (origem `manual`, `pagamento_ref` `manual:<ciclo>` / `manual:promessa:<id>` / `retroativo:<ciclo>`).
+
+### `POST /api/clientes/:clienteId/historico/:ref/pagar`
+Body `{ forma_pagamento?, efi_parcela?: { carne_id, parcela } }`. Resposta `{ ok: true, sgp: 'em_andamento', resultado: 'aplicado'|'ja_aplicado'|'dobro', efi? }`. O status do cliente só vira `pago` quando `ref` é o ciclo atual dele (`getCicloAtual`); o caixa do dia grava sempre. Clicar de novo no mesmo ciclo é `ja_aplicado`; ciclo já pago por SGP/Efí vira `dobro` (alerta `pago_em_dobro`, baixa existente intacta). `ref` fora de `MM/AAAA` → 400.
+
+**`efi_parcela` é opcional e é a única coisa que chama a Efí.** Sem ele, nenhuma chamada à Efí (a parcela nunca é deduzida do mês). Com ele, antes de escrever qualquer coisa o servidor confere que o carnê é do cliente e que o `ciclo_id` da parcela é o ciclo pago: senão **409 `parcela_nao_confere`** (400 se o formato é inválido). Depois: baixa do painel → `liquidarParcela(carnet_id, parcela)` → marca a parcela (`status: 'settled'`, `aplicada_em`, `origem_pagamento: 'manual'`, `liquidada_na_efi_em`) e o histórico (`liquidada_na_efi_em`). A conciliação pula parcela com `aplicada_em`, então o eco `settled` não aplica de novo.
+
+`efi` na resposta:
+- `{ liquidada: true }` (ou `{ liquidada: true, ja_liquidada: true }` se já estava liquidada; `marcada: false` se liquidou mas a marcação local falhou — o eco vira `ja_aplicado`);
+- `{ liquidada: false, motivo: 'ja_pago' }` → alerta `alertas_efi` `pago_em_dobro` (mesmo id que a conciliação usaria);
+- `{ liquidada: false, motivo }` (Efí desligada/fora do ar/recusou) → alerta `baixa_pendente_efi` `{ cliente_id, carne_id, parcela, detalhe }`. **A baixa do painel sempre fica**; repetir o pedido com o mesmo `efi_parcela` tenta a Efí de novo.
+
+### `POST .../historico/:ref/reverter`
+Igual a antes, exceto: se o pagamento do ciclo tem `liquidada_na_efi_em` ou `origem_pagamento: 'efi_paid'` → **409 `liquidada_na_efi`** com `mensagem`, nada é alterado.
+
+### `GET /api/efi/cliente/:id/parcela-do-ciclo?ciclo=MM-AAAA`
+Parcelas **abertas** (sem `aplicada_em`, não pagas/canceladas) do cliente naquele ciclo, para o painel mostrar "parcela 10/12, R$ 60,00" e o dono confirmar antes de mandar `efi_parcela`.
+`{ ciclo, parcelas: [{ carne_id, carne_status, parcela, total_parcelas, charge_id, valor_centavos, vencimento, status }] }`. `ciclo` inválido → 400.
+
+## Ocorrências — atendimento novo (fatia E1, `routes/atendimento.js`)
+
+Plano: `.specs/planos/ocorrencias-e-os.md`. Flag `ATENDIMENTO_V2_ENABLED` (padrão `false`: tudo em
+`/api/atendimento` responde **503** `atendimento_desligado`). O `/api/chamados` antigo continua igual.
+Nada aqui manda WhatsApp, escreve na rede ou no SGP. Toda escrita avisa o SSE com `recurso: 'ocorrencias'`.
+
+| Método | Rota | Permissão | Corpo / query |
+|---|---|---|---|
+| GET | `/api/atendimento/config` | `ocorrencia.ver` ou `ocorrencia.abrir` | — devolve `setores`, `tipos`, `classificacoes`, `origens`, `sla` (horas), `prioridades`, `versoes` |
+| PUT | `/api/atendimento/config/:tipo` | `atendimento.configurar` (só acesso total) | `{ versao, itens:[{id,nome,ativo}] }` ou, para `sla`, `{ versao, valores:{critica,alta,normal,baixa} }`. Item não some: `ativo:false` (409 `item_removido`) |
+| GET | `/api/atendimento/ocorrencias` | `ocorrencia.ver` | `status` (ou `em_aberto`), `setor`, `prioridade`, `pop` (id ou nome), `responsavel_id`, `cliente_id`, `contrato_id`, `atrasadas=1`, `limite` (1–200, padrão 50), `cursor` (= `proximo` da página anterior). POP restrito vê só os POPs dele |
+| POST | `/api/atendimento/ocorrencias` | `ocorrencia.abrir` | `{ chave, tipo, descricao, contrato_id? , cliente_id?, contato?:{nome,telefone}, origem?, setor?, prioridade?, classificacoes?, obs_interna?, conversa_numero? }` → 201 (200 `repetido` com a mesma chave). POP sai do contrato, nunca do corpo |
+| GET | `/api/atendimento/ocorrencias/:id` | `ocorrencia.ver` | — ocorrência + `eventos` (linha do tempo, até 200) |
+| POST | `/api/atendimento/ocorrencias/:id/status` | `ocorrencia.gerenciar` | `{ versao, status, solucao? (encerrar), motivo? (cancelar) }` |
+| POST | `/api/atendimento/ocorrencias/:id/responsavel` | `ocorrencia.gerenciar` | `{ versao, responsavel_id \| null }` — o novo responsável precisa de `ocorrencia.gerenciar` e do POP |
+| POST | `/api/atendimento/ocorrencias/:id/comentarios` | `ocorrencia.abrir` | `{ chave, texto }` (só acrescenta; em encerrada/cancelada vira evento `nota_interna` e não reabre) |
+| PATCH | `/api/atendimento/ocorrencias/:id` | `ocorrencia.gerenciar` | `{ versao, setor?, tipo?, classificacoes?, prioridade?, descricao?, obs_interna? }` |
+
+Status: `aberta → em_atendimento → aguardando_cliente → encerrada | cancelada` (finais). Transição proibida
+= 409 `transicao_invalida`; `versao` velha = 409 `versao`. Protocolo `AAAA-NNNNNN` (ano em BRT). Prazo =
+criação + SLA da prioridade (padrão crítica 4 h, alta 24 h, normal 48 h, baixa 5 dias); `atrasada` vem
+calculada em cada item. POP restrito: contrato/cliente inexistente, de outro cliente ou de outro POP = o mesmo
+404 `nao_encontrado`. Migração dos chamados abertos: `node scripts/migrarChamados.js` (simula) / `--gravar`
+**só na virada da E5** (ver o plano).
+
+## Conversas — apagar mensagem
+
+`DELETE /api/conversas/:numero/mensagens/:msgId` — permissão `conversa.apagar_mensagem` (só dono/administrador, não pedível).
+Apaga a mensagem (e o arquivo de mídia dela) só do nosso histórico; **não** apaga no WhatsApp do cliente.
+Resposta: `{ ok: true, numero, mensagemId, direcao, tipo, arquivoApagado }`; 404 se não existe; 400 se o id é inválido.
+Avisa as abas pelo SSE (`conversas`). Mensagens pelo celular chegam em `GET /api/conversas/:numero/mensagens`
+como `direcao: 'saida'` com `autor: 'celular'`.
+
+## Assistente de IA no painel (só leitura)
+
+Planos: `.specs/planos/ia-whatsapp.md` (leitura) e, no painel, F-37. O mesmo assistente do WhatsApp
+(mesmas ferramentas de consulta, mesmo modelo, **mesmo teto de gasto** `config/ia_custo`), com prompt do
+canal painel. **Não escreve nada** além de `ia_logs` e `ia_uso_painel`. Nasce desligado.
+
+| Método | Rota | Permissão | Corpo / resposta |
+|---|---|---|---|
+| GET | `/api/ia/estado` | `ia.usar` | → `{ ok: true, ligada, motivo, mensagem }`. `motivo`: `null` (ligada) \| `flag_desligada` \| `sem_chave` \| `teto_custo` \| `erro_estado` |
+| POST | `/api/ia/chat` | `ia.usar` | `{ texto }` (1–2000 caracteres) → `{ ok: true, resposta, ferramentas: ['consultarCliente', ...] }` |
+
+- `ia.usar`: só dono e administrador (acesso total), **não pedível e nunca avulsa** (`so_acesso_total`
+  no catálogo: `POST/PUT /api/usuarios` com ela em `extras` = 400 `permissao_so_acesso_total`, e extra
+  antigo gravado é ignorado). Defesa em profundidade na rota: POP restrito = 403 `pop_restrito`; sem
+  `financeiro.ver` = 403 `sem_permissao` (as consultas leem todos os POPs e valores).
+- No canal painel o SDK usa `timeout` 75 s e 1 nova tentativa (o painel espera até 90 s). Se o
+  navegador desconecta, o pedido que ainda espera na fila é descartado sem chamar a API.
+- O chat não invalida o cache de leitura do painel (não escreve nada que as telas mostram).
+- As ferramentas de leitura são uma instância só, compartilhada com o WhatsApp (um cache do índice).
+- Erros do chat: 400 `requisicao_invalida` (texto vazio/longo); 503 `ia_desligada` com `motivo` e
+  `erro` legível (flag `IA_PAINEL_ENABLED` ≠ `true`, sem `ANTHROPIC_API_KEY`, ou teto global atingido);
+  429 `ia_teto_usuario` (passou do teto da pessoa no dia, `IA_PAINEL_TETO_USUARIO_DIA_USD`, padrão US$ 3);
+  502 `ia_indisponivel` (API do Claude fora).
+- Histórico por pessoa só em memória: últimas 12 mensagens, some depois de 15 min parado (e no reinício).
+- Uma pergunta por vez por pessoa (as seguintes esperam na fila).
+- Cada pergunta vira um documento em `ia_logs` com `canal: 'painel'`, `usuario_id`, pergunta, ferramentas,
+  resposta e custo. A auditoria genérica guarda só os 200 primeiros caracteres da pergunta.

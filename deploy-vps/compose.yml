@@ -1,0 +1,39 @@
+services:
+  app:
+    image: jme-bot:latest
+    container_name: jme-bot
+    restart: unless-stopped
+    init: true
+    environment:
+      NODE_ENV: production
+      PORT: 3001
+      ALLOWED_ORIGINS: https://jme-pwa.vercel.app
+    volumes:
+      - /opt/jme-back/.env:/app/.env:ro
+      - jme_data:/data
+    networks:
+      - internal
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: jme-caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - app
+    networks:
+      - internal
+
+volumes:
+  jme_data:
+  caddy_data:
+  caddy_config:
+
+networks:
+  internal:

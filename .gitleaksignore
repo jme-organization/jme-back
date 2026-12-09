@@ -1,0 +1,41 @@
+# Baseline do Gitleaks: achados antigos conhecidos (Firebase private_key_id citado em auditoria/estado, e JWT truncado de exemplo na doc da API).
+# Nao e a chave privada. Novos achados continuam barrando o CI.
+31294f6988b8530756baf3731f8e570b55168977:.specs/HISTORICO.md:generic-api-key:1507
+60d27cea91ef0444ccfefe59b569b00891ae7540:docs/API.md:generic-api-key:35
+e522f9ea12db517a176e165beeeff9318dc54a65:.specs/STATE.md:generic-api-key:726
+e7c4f74dfd7d545a479ec760423939a1f5b69521:docs/security-audit/gerar_relatorio.py:generic-api-key:534
+e7c4f74dfd7d545a479ec760423939a1f5b69521:docs/security-audit/gerar_relatorio.py:generic-api-key:94
+
+# Achados das regras proprias (.gitleaks.toml) no historico ANTIGO: telefones da equipe, CPF e
+# credencial de equipamento que ja sairam da arvore em chore/preparar-publico. Somem quando o repo
+# for republicado com historico novo; ate la ficam aqui para o CI do repo privado seguir verde.
+15b2c70ab36c63361eff36566115f11b21a019d7:.specs/STATE.md:ip-com-credencial:18
+218e770b277ee9cdd7c00e2d8eecac656baedb4c:.specs/HISTORICO.md:ip-com-credencial:1535
+2da743b1bea91a8dd7f21b6584be81707a8602a1:services/cadastro/modelo.js:cpf-formatado:236
+31294f6988b8530756baf3731f8e570b55168977:.specs/HISTORICO.md:celular-brasileiro:363
+31294f6988b8530756baf3731f8e570b55168977:.specs/HISTORICO.md:celular-brasileiro:824
+36d116c8af5cebf1b06df11adef3a0cbd1375636:.specs/planos/cliente-e-contrato.md:cpf-formatado:446
+36d116c8af5cebf1b06df11adef3a0cbd1375636:test/cadastroEdicao.test.js:cpf-formatado:663
+36d116c8af5cebf1b06df11adef3a0cbd1375636:test/cadastroEdicao.test.js:cpf-formatado:668
+5cbef5397e97c746d32c1d8497b882a41b1e37d6:.specs/STATE.md:celular-brasileiro:69
+5de96ca32339f2bbaf862bf7c12908b7842fa955:.specs/STATE.md:celular-brasileiro:22
+6b70aadbd7d44e6b7e321d745cbc2c77f5432122:services/numerosInternos.js:celular-brasileiro:24
+6b70aadbd7d44e6b7e321d745cbc2c77f5432122:test/numerosInternos.test.js:celular-brasileiro:14
+6b70aadbd7d44e6b7e321d745cbc2c77f5432122:test/numerosInternos.test.js:celular-brasileiro:15
+6b70aadbd7d44e6b7e321d745cbc2c77f5432122:test/numerosInternos.test.js:celular-brasileiro:24
+6b70aadbd7d44e6b7e321d745cbc2c77f5432122:test/numerosInternos.test.js:celular-brasileiro:25
+6b70aadbd7d44e6b7e321d745cbc2c77f5432122:test/numerosInternos.test.js:celular-brasileiro:26
+6b70aadbd7d44e6b7e321d745cbc2c77f5432122:test/numerosInternos.test.js:celular-brasileiro:49
+6b70aadbd7d44e6b7e321d745cbc2c77f5432122:test/numerosInternos.test.js:celular-brasileiro:6
+9729793fa04592b96339889aef8f87be73ad9605:.specs/planos/cliente-e-contrato.md:cpf-formatado:446
+9729793fa04592b96339889aef8f87be73ad9605:services/cadastro/modelo.js:cpf-formatado:236
+9729793fa04592b96339889aef8f87be73ad9605:test/cadastroEdicao.test.js:cpf-formatado:663
+9729793fa04592b96339889aef8f87be73ad9605:test/cadastroEdicao.test.js:cpf-formatado:668
+de70527f0c64bcc2635f75e5a955e1e157fc939c:test/iaWhatsapp.test.js:celular-brasileiro:100
+de70527f0c64bcc2635f75e5a955e1e157fc939c:test/iaWhatsapp.test.js:celular-brasileiro:108
+de70527f0c64bcc2635f75e5a955e1e157fc939c:test/iaWhatsapp.test.js:celular-brasileiro:127
+de70527f0c64bcc2635f75e5a955e1e157fc939c:test/iaWhatsapp.test.js:celular-brasileiro:131
+de70527f0c64bcc2635f75e5a955e1e157fc939c:test/iaWhatsapp.test.js:celular-brasileiro:132
+de70527f0c64bcc2635f75e5a955e1e157fc939c:test/iaWhatsapp.test.js:celular-brasileiro:147
+de70527f0c64bcc2635f75e5a955e1e157fc939c:test/iaWhatsapp.test.js:celular-brasileiro:171
+de70527f0c64bcc2635f75e5a955e1e157fc939c:test/iaWhatsapp.test.js:celular-brasileiro:6
