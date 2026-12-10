@@ -327,7 +327,7 @@ describe('agenda: sobreposicao e aviso, nunca bloqueio', () => {
         const a = await gerar(s, { tecnico_id: 'campo', data: HOJE, janela: 'manha' });
         const b = await gerar(s, { tecnico_id: 'campo', data: HOJE, janela: 'horario', hora: '10:30' });
         assert.strictEqual(b.os.status, 'agendada', 'nao bloqueia');
-        assert.deepStrictEqual(b.sobreposicao, [{ usuario_id: 'campo', data: HOJE, faixa: 'manha', total: 1, os: [{ id: a.os.id, numero: a.os.numero, janela: 'manha', hora: null }] }]);
+        assert.deepStrictEqual(b.sobreposicao, [{ usuario_id: 'campo', data: HOJE, faixa: 'manha', total: 1, os: [{ id: a.os.id, numero: a.os.numero, janela: 'manha', hora: null }], ocultas: 0 }]);
         const t = await gerar(s, { tecnico_id: 'campo', data: HOJE, janela: 'tarde' });
         assert.deepStrictEqual(t.sobreposicao, []);
         // auxiliar tambem conta: campo2 vira auxiliar de uma OS de manha
@@ -697,5 +697,33 @@ describe('revisao do PR da E2', () => {
         assert.strictEqual(db._doc('atd_os', os.id).versao, 1);
         relogio = T0 + 60 * 60 * 1000 + 1000;
         assert.ok((await enviar()).ok);
+    });
+
+    test('sobreposicao nao revela OS de POP fora do acesso: conta no total, sem id nem numero', async () => {
+        const db = banco();
+        const s = svc(db);
+        const jme = await gerar(s, { tecnico_id: 'campo', data: HOJE, janela: 'manha' });
+        const ouro = await s.gerar('o2', corpo({ tecnico_id: 'campo', data: HOJE, janela: 'manha' }), ator, { ...equipeOk, podePop: (p) => p?.id === '2' });
+        assert.deepStrictEqual(ouro.sobreposicao, [{ usuario_id: 'campo', data: HOJE, faixa: 'manha', total: 1, os: [], ocultas: 1 }]);
+        assert.ok(!JSON.stringify(ouro.sobreposicao).includes(jme.os.id));
+        const ag = await s.agendar(ouro.os.id, { versao: 1, data: HOJE, janela: 'manha' }, ator, { ...equipeOk, podePop: (p) => p?.id === '2' });
+        assert.strictEqual(ag.sobreposicao[0].ocultas, 1);
+        assert.deepStrictEqual(ag.sobreposicao[0].os, []);
+    });
+
+    test('gerar repetido (mesma chave) tambem passa pelo POP: tirou o POP, 404', async () => {
+        const db = banco();
+        const s = svc(db);
+        const c = corpo();
+        await s.gerar('o1', c, ator, equipeOk);
+        await erro(s.gerar('o1', c, ator, { ...equipeOk, podePop: (p) => p?.id === '2' }), 404, 'nao_encontrado');
+        assert.strictEqual((await s.gerar('o1', c, ator, equipeOk)).repetido, true);
+    });
+
+    test('lista com acesso a mais de 30 POPs = 400 (nao corta calado)', async () => {
+        const s = svc(banco());
+        const muitos = Array.from({ length: 31 }, (_, i) => String(i + 1));
+        await erro(s.listar({}, { popIds: muitos }), 400, 'pops_demais');
+        assert.ok((await s.listar({}, { popIds: muitos.slice(0, 30) })).ok);
     });
 });

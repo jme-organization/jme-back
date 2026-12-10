@@ -196,11 +196,11 @@ module.exports = function setupAtendimentoRoutes(app, ctx) {
     });
 
     app.post('/api/atendimento/os/:id/atribuir', async (req, res) => {
-        try { responder(req, res, await os().atribuir(req.params.id, req.body || {}, req.ator, conferirPessoas)); }
+        try { responder(req, res, await os().atribuir(req.params.id, req.body || {}, req.ator, { ...conferirPessoas, podePop: podePopDe(req) })); }
         catch (e) { tratar(res, e, 'os-atribuir'); }
     });
     app.post('/api/atendimento/os/:id/agendar', async (req, res) => {
-        try { responder(req, res, await os().agendar(req.params.id, req.body || {}, req.ator, conferirPessoas)); }
+        try { responder(req, res, await os().agendar(req.params.id, req.body || {}, req.ator, { ...conferirPessoas, podePop: podePopDe(req) })); }
         catch (e) { tratar(res, e, 'os-agendar'); }
     });
     app.post('/api/atendimento/os/:id/cancelar', async (req, res) => {

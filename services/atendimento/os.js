@@ -325,15 +325,18 @@ function criarOs({ db, sse = null, agora = () => Date.now(), popPorId = null } =
      * Sobreposicao (aviso, nunca bloqueio): para cada pessoa da equipe, as outras
      * OS em aberto dela no mesmo dia e na mesma faixa (manha/tarde).
      */
-    async function sobreposicao(osId, equipe, agenda) {
+    async function sobreposicao(osId, equipe, agenda, { podePop = () => true } = {}) {
         if (!agenda || !Array.isArray(equipe) || !equipe.length) return [];
         const faixa = faixaDe(agenda);
         const saida = [];
         for (const u of equipe) {
             const snap = await col().where('equipe', 'array-contains', u).where('agenda_data', '==', agenda.data).limit(50).get();
-            const outras = snap.docs.filter((d) => d.id !== osId && d.data()?.em_aberto && faixaDe(d.data()?.agenda) === faixa)
+            const outras = snap.docs.filter((d) => d.id !== osId && d.data()?.em_aberto && faixaDe(d.data()?.agenda) === faixa);
+            if (!outras.length) continue;
+            // OS de POP fora do acesso de quem pede: conta no total, mas id e numero nao saem.
+            const visiveis = outras.filter((d) => podePop(popGravado(d.data())))
                 .map((d) => ({ id: d.id, numero: d.data().numero ?? null, janela: d.data().agenda?.janela ?? null, hora: d.data().agenda?.hora ?? null }));
-            if (outras.length) saida.push({ usuario_id: u, data: agenda.data, faixa, total: outras.length, os: outras });
+            saida.push({ usuario_id: u, data: agenda.data, faixa, total: outras.length, os: visiveis, ocultas: outras.length - visiveis.length });
         }
         return saida;
     }
@@ -391,6 +394,9 @@ function criarOs({ db, sse = null, agora = () => Date.now(), popPorId = null } =
         const r = await db.runTransaction(async (tx) => {
             const ja = await tx.get(ref);
             if (ja.exists) {
+                // Repeticao tambem passa pelo escopo de POP: tirar o POP de alguem nao
+                // deixa a resposta repetida mostrar a OS dele.
+                if (!podePop(popGravado(ja.data() || {}))) throw erro(404, 'nao_encontrado', 'Ocorrencia nao encontrada');
                 if (ja.data()?.corpo_hash !== corpoHash) throw erro(409, 'chave_reusada', 'Esta chave ja foi usada com outros dados: gere uma chave nova.');
                 return { repetido: true, dados: ja.data() };
             }
@@ -449,7 +455,7 @@ function criarOs({ db, sse = null, agora = () => Date.now(), popPorId = null } =
             return { repetido: false, dados };
         });
         if (!r.repetido) avisar('os', 'ocorrencias');
-        const aviso = r.repetido ? [] : await sobreposicao(id, r.dados.equipe, r.dados.agenda);
+        const aviso = r.repetido ? [] : await sobreposicao(id, r.dados.equipe, r.dados.agenda, { podePop });
         return { ok: true, repetido: r.repetido, os: publico(id, r.dados, agora()), sobreposicao: aviso };
     }
 
@@ -493,7 +499,7 @@ function criarOs({ db, sse = null, agora = () => Date.now(), popPorId = null } =
     }
 
     /** Despacho: troca tecnico/auxiliares (antes de sair para o campo). */
-    async function atribuir(id, corpo = {}, ator = null, { acessoDe = null, popPermitidoPara = null } = {}) {
+    async function atribuir(id, corpo = {}, ator = null, { acessoDe = null, popPermitidoPara = null, podePop = () => true } = {}) {
         exigirVersao(corpo);
         if (corpo.tecnico_id === undefined) throw erro(400, 'equipe_invalida', 'tecnico_id (ou null para tirar) obrigatorio');
         const pessoas = await lerEquipe(corpo.tecnico_id, corpo.auxiliares);
@@ -511,11 +517,11 @@ function criarOs({ db, sse = null, agora = () => Date.now(), popPorId = null } =
                 };
             },
         });
-        return { ...r, sobreposicao: await sobreposicao(r.os.id, r.os.equipe, r.os.agenda) };
+        return { ...r, sobreposicao: await sobreposicao(r.os.id, r.os.equipe, r.os.agenda, { podePop }) };
     }
 
     /** Despacho: agenda (dia + janela) e, se vier, a equipe. aberta/pendente/a_caminho/agendada -> agendada. */
-    async function agendar(id, corpo = {}, ator = null, { acessoDe = null, popPermitidoPara = null } = {}) {
+    async function agendar(id, corpo = {}, ator = null, { acessoDe = null, popPermitidoPara = null, podePop = () => true } = {}) {
         exigirVersao(corpo);
         const agenda = validarAgenda(corpo, agora());
         const trocaEquipe = corpo.tecnico_id !== undefined;
@@ -538,7 +544,7 @@ function criarOs({ db, sse = null, agora = () => Date.now(), popPorId = null } =
                 };
             },
         });
-        return { ...r, sobreposicao: await sobreposicao(r.os.id, r.os.equipe, r.os.agenda) };
+        return { ...r, sobreposicao: await sobreposicao(r.os.id, r.os.equipe, r.os.agenda, { podePop }) };
     }
 
     /** Tecnico: "a caminho". */
@@ -859,7 +865,9 @@ function criarOs({ db, sse = null, agora = () => Date.now(), popPorId = null } =
         if (filtros.pop_id !== undefined && filtros.pop_id !== null) q = q.where('pop_id', '==', String(filtros.pop_id));
         else if (popIds !== null) {
             if (!popIds.length) return { ok: true, itens: [], proximo: null };
-            q = q.where('pop_id', 'in', popIds.slice(0, 30).map(String));
+            // O `in` do Firestore aceita ate 30: cortar calado esconderia OS. Pede o ?pop=.
+            if (popIds.length > 30) throw erro(400, 'pops_demais', 'Acesso com mais de 30 POPs: escolha um POP (?pop=)');
+            q = q.where('pop_id', 'in', popIds.map(String));
         }
         if (faixa) q = q.where('agenda_data', '>=', String(filtros.de)).where('agenda_data', '<=', String(filtros.ate)).orderBy('agenda_data', 'asc');
         else q = q.orderBy('criada_em', 'desc');
