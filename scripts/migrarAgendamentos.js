@@ -24,6 +24,7 @@ async function main() {
     const r = await migrarAgendamentos(db, { gravar, popPorId: require('../services/popRede').popPorId, log: (m) => console.log(`  ${m}`) });
     console.log(`Hoje (BRT): ${r.hoje} | lidos: ${r.lidos} | passados (ficam): ${r.passados} | a migrar: ${r.migraveis} | ja migrados: ${r.ja_migrados} | migrados agora: ${r.migrados}`);
     if (!gravar) for (const it of r.itens.filter((x) => x.status === 'simulado')) console.log(`  ${it.agendamento}: ${it.data} ${it.periodo ?? ''} contrato=${it.contrato_id ?? '-'} pop=${it.pop_id ?? '-'}`);
+    if (r.sem_contrato.length) console.log(`Sem contrato (OS com sem_contrato:true, ligar a mao): ${r.sem_contrato.join(', ')}`);
     if (!gravar && r.migraveis) console.log('Rode de novo com --gravar para criar as ocorrencias e as OS.');
 }
 

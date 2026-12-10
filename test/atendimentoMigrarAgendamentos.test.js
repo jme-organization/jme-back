@@ -55,6 +55,8 @@ describe('migrar agendamentos', () => {
         assert.strictEqual(porId.a1.contrato_id, 'k1');
         assert.strictEqual(porId.a1.pop_id, '1');
         assert.strictEqual(porId.a3.pop_id, null);
+        assert.deepStrictEqual(r.sem_contrato.sort(), ['a2', 'a3'], 'sem contrato sai no relatorio');
+        assert.strictEqual(porId.a1.sem_contrato, false);
         assert.ok(db.consultas.every((c) => c.limite), 'toda consulta com limite');
     });
 
@@ -79,8 +81,15 @@ describe('migrar agendamentos', () => {
         assert.strictEqual(os.protocolo, oc.protocolo);
         assert.match(os.numero, /^OS-2026-\d{6}$/);
         assert.deepStrictEqual(oc.os_ids, ['mig-agendamentos-a1']);
-        assert.deepStrictEqual(oc.legado, { colecao: 'agendamentos', id: 'a1' });
+        assert.deepStrictEqual(oc.legado, { colecao: 'agendamentos', id: 'a1', criado_em: '2026-12-01T12:00:00.000Z' });
         assert.strictEqual(os.versao, 1);
+        assert.strictEqual(os.sem_contrato, false);
+        // prazo e criacao da migracao; data original guardada no legado
+        assert.strictEqual(os.criada_em, new Date(T0).toISOString());
+        assert.strictEqual(os.prazo_em, new Date(T0 + 48 * 3600 * 1000).toISOString());
+        assert.strictEqual(os.legado.criado_em, '2026-12-01T12:00:00.000Z');
+        assert.strictEqual(db._doc('atd_os', 'mig-agendamentos-a2').sem_contrato, true);
+        assert.deepStrictEqual(r.sem_contrato.sort(), ['a2', 'a3']);
         // noite vira horario 18:00; telefone casa POP 2
         const n = db._doc('atd_os', 'mig-agendamentos-a2');
         assert.deepStrictEqual(n.agenda, { data: '2026-12-10', janela: 'horario', hora: '18:00' });
@@ -111,16 +120,30 @@ describe('migrar agendamentos', () => {
         assert.strictEqual(JSON.stringify(db._docs('atd_contadores')), contadores);
     });
 
-    test('periodo desconhecido cai em manha; criada_em do agendamento; numero via OS.numeroDe', () => {
+    test('periodo desconhecido cai em manha; criada_em da migracao, original no legado; numero via OS.numeroDe', () => {
         const { os, ocorrencia } = mapear('x', { data: '2026-12-09', periodo: 'madrugada', numero: '81900000001', criado_em: '2026-12-01T00:00:00Z' },
             { contrato_id: null, cliente_id: null, pop_id: null, endereco: null }, { normal: 48 }, '2026-12-07T13:00:00.000Z');
         assert.deepStrictEqual(os.agenda, { data: '2026-12-09', janela: 'manha', hora: null });
-        assert.strictEqual(ocorrencia.criada_em, '2026-12-01T00:00:00.000Z');
+        assert.strictEqual(ocorrencia.criada_em, '2026-12-07T13:00:00.000Z');
+        assert.strictEqual(ocorrencia.legado.criado_em, '2026-12-01T00:00:00.000Z');
+        assert.strictEqual(os.sem_contrato, true);
         assert.strictEqual(OS.numeroDe(2026, 7), 'OS-2026-000007');
     });
 
     test('o script simula por padrao e so grava com --gravar', () => {
         const codigo = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'migrarAgendamentos.js'), 'utf8');
         assert.ok(/const gravar = process\.argv\.includes\('--gravar'\)/.test(codigo));
+    });
+
+    test('ano do numero e do protocolo e o da migracao, mesmo com agendamento criado no ano anterior', async () => {
+        const db = criarFirestoreFalso({
+            agendamentos: { velho: { data: '2027-01-05', periodo: 'tarde', numero: '81900000006', status: 'agendado', criado_em: '2025-11-30T12:00:00.000Z' } },
+        });
+        await migrarAgendamentos(db, { gravar: true, agora, popPorId });
+        const os = db._doc('atd_os', 'mig-agendamentos-velho');
+        assert.match(os.numero, /^OS-2026-/);
+        assert.match(os.protocolo, /^2026-/);
+        assert.strictEqual(os.legado.criado_em, '2025-11-30T12:00:00.000Z');
+        assert.strictEqual(db._doc('atd_contadores', '2025'), undefined, 'nao mexe no contador de 2025');
     });
 });

@@ -17,6 +17,9 @@
 //     casa com UM contrato (`cad_contratos.cobranca_cliente_id`); senao vale a
 //     regra do telefone da migracao dos chamados (ultimos 8 digitos, so se der
 //     um POP so). Sem casamento = POP null: so quem ve todos os POPs enxerga.
+//     OS sem contrato ganha `sem_contrato: true` e sai listada no relatorio.
+//   - Prazo, criacao e o ano do numero/protocolo sao os da MIGRACAO (a OS nasce
+//     agora); a data original do agendamento fica em `legado.criado_em`.
 //   - Rodar com --gravar so na virada, junto com a tela nova de OS no painel.
 //   - Nada de mensagem, rede ou SGP.
 // =====================================================
@@ -67,7 +70,8 @@ async function ligacaoDoAgendamento(db, a) {
 /** Ocorrencia e OS que um agendamento vira (sem protocolo/numero nem versao). */
 function mapear(id, a, lig, sla, agoraISO) {
     const { conversa, telefone } = numeroDoChamado(a.numero);
-    const criada = isoDe(a.criado_em, agoraISO);
+    // A OS nasce agora: prazo e ano do numero contam da migracao, nao do agendamento.
+    const criada = agoraISO;
     const periodo = String(a.periodo ?? '');
     const jp = JANELA_DO_PERIODO[periodo] || JANELA_DO_PERIODO.manha;
     const agenda = { data: String(a.data), janela: jp.janela, hora: jp.hora };
@@ -76,7 +80,7 @@ function mapear(id, a, lig, sla, agoraISO) {
     const descricao = `Agendamento antigo (${periodo || 'sem periodo'}) copiado para a OS. Escolha o tecnico e confirme a agenda.`
         + (enderecoTexto ? ` Endereco informado: ${enderecoTexto}` : '');
     const contato = { nome, telefone };
-    const legado = { colecao: 'agendamentos', id: String(id) };
+    const legado = { colecao: 'agendamentos', id: String(id), criado_em: isoDe(a.criado_em, null) };
     const comum = {
         cliente_id: lig.cliente_id, contrato_id: lig.contrato_id, pop_id: lig.pop_id, pop: lig.pop ?? null,
         prioridade: 'normal', descricao, contato, criada_por: AUTOR, criada_em: criada, atualizada_em: agoraISO, legado,
@@ -91,6 +95,7 @@ function mapear(id, a, lig, sla, agoraISO) {
     const os = {
         ...comum,
         cliente_nome: nome, servico_id: null, motivo: 'outro', externa: false,
+        sem_contrato: !lig.contrato_id,
         prazo_em: OC.prazoDe(criada, 'normal', sla),
         endereco: lig.endereco ?? null, endereco_texto: enderecoTexto,
         tecnico_id: null, tecnico_nome: null, auxiliares: [], auxiliares_nomes: [], equipe: [],
@@ -107,7 +112,7 @@ function mapear(id, a, lig, sla, agoraISO) {
 async function migrarAgendamentos(db, { gravar = false, agora = () => Date.now(), log = () => {}, popPorId = null } = {}) {
     const hoje = OS.hojeBrt(agora());
     const sla = await CFG.ler(db, 'sla', agora());
-    const resumo = { gravar, hoje, lidos: 0, migraveis: 0, passados: 0, ja_migrados: 0, migrados: 0, itens: [] };
+    const resumo = { gravar, hoje, lidos: 0, migraveis: 0, passados: 0, ja_migrados: 0, migrados: 0, sem_contrato: [], itens: [] };
     let depois = null;
     for (;;) {
         let q = db.collection('agendamentos').where('status', '==', 'agendado').orderBy('__name__');
@@ -129,13 +134,15 @@ async function migrarAgendamentos(db, { gravar = false, agora = () => Date.now()
             resumo.migraveis++;
             const lig = await ligacaoDoAgendamento(db, a);
             if (lig.pop_id !== null && popPorId) lig.pop = (await popPorId(db, lig.pop_id))?.nome ?? null;
+            const semContrato = !lig.contrato_id;
+            if (semContrato) resumo.sem_contrato.push(d.id);
             if (!gravar) {
-                resumo.itens.push({ agendamento: d.id, ocorrencia: mid, os: mid, data: a.data, periodo: a.periodo ?? null, contrato_id: lig.contrato_id, pop_id: lig.pop_id, status: 'simulado' });
+                resumo.itens.push({ agendamento: d.id, ocorrencia: mid, os: mid, data: a.data, periodo: a.periodo ?? null, contrato_id: lig.contrato_id, pop_id: lig.pop_id, sem_contrato: semContrato, status: 'simulado' });
                 continue;
             }
             const agoraISO = new Date(agora()).toISOString();
             const { ocorrencia, os } = mapear(d.id, a, lig, sla, agoraISO);
-            const ano = OC.anoBrt(Date.parse(ocorrencia.criada_em));
+            const ano = OC.anoBrt(agora());
             const ocRef = db.collection(OC.COLECAO).doc(mid);
             const osRef = db.collection(OS.COLECAO).doc(mid);
             const contOc = db.collection(OC.CONTADORES).doc(String(ano));
@@ -169,7 +176,7 @@ async function migrarAgendamentos(db, { gravar = false, agora = () => Date.now()
             });
             if (r.novo) resumo.migrados++;
             else resumo.ja_migrados++;
-            resumo.itens.push({ agendamento: d.id, ocorrencia: mid, os: mid, protocolo: r.protocolo, numero: r.numero, status: r.novo ? 'migrado' : 'ja_migrado' });
+            resumo.itens.push({ agendamento: d.id, ocorrencia: mid, os: mid, protocolo: r.protocolo, numero: r.numero, sem_contrato: semContrato, status: r.novo ? 'migrado' : 'ja_migrado' });
             log(`${d.id} -> ${r.protocolo} / ${r.numero}`);
         }
         if (snap.size < LOTE) break;
