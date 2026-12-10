@@ -224,11 +224,16 @@ describe('ciclo pela rota', () => {
         assert.strictEqual(r.body.os.checkin.sem_gps, true);
     });
 
-    test('previa do aviso pela rota: despacho ve; quem so executa, so a OS dele', async () => {
-        const p = await chamar('get', `/api/atendimento/os/${deOutro.id}/aviso?modelo=agendada`, atendente);
+    test('previa do aviso pela rota: despacho ve; quem so executa, so a OS dele; modelo casa com o status', async () => {
+        // deOutro esta em execucao (check-in do tecnico interno): nenhum modelo pronto vale
+        const p = await chamar('get', `/api/atendimento/os/${deOutro.id}/aviso?modelo=livre`, atendente);
         assert.strictEqual(p.status, 200, JSON.stringify(p.body));
         assert.strictEqual(p.body.telefone, '81900000001');
-        assert.strictEqual((await chamar('get', `/api/atendimento/os/${deOutro.id}/aviso?modelo=agendada`, campo2)).status, 200);
+        assert.deepStrictEqual(p.body.modelos, ['livre']);
+        const m = await chamar('get', `/api/atendimento/os/${deOutro.id}/aviso?modelo=agendada`, campo2);
+        assert.strictEqual(m.status, 409, 'membro passa da porta; o modelo e que nao casa');
+        assert.strictEqual(m.body.codigo, 'modelo_fora_do_status');
+        assert.strictEqual((await chamar('get', `/api/atendimento/os/${deOutro.id}/aviso?modelo=livre`, campo2)).status, 409, 'livre so para despacho');
         assert.strictEqual((await chamar('get', `/api/atendimento/os/${deOutro.id}/aviso?modelo=xx`, atendente)).status, 400);
         const sem = await chamar('post', `/api/atendimento/os/${deOutro.id}/avisar`, campo, { chave: 'aviso-fora-1', modelo: 'agendada', texto: 'oi' });
         assert.strictEqual(sem.status, 404, 'executor fora da OS nao avisa');

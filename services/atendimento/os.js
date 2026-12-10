@@ -71,6 +71,15 @@ const LIMITE_MAX = 200;
 const MAX_EVENTOS = 200;
 const MAX_MINHAS = 100;
 const MAX_TEXTO_AVISO = 1000;
+// Teto de avisos por OS (envio pelo numero da empresa): 5 por hora, senao 429.
+const AVISOS_POR_HORA = 5;
+// Aviso preso em 'enviando' (processo caiu no meio): depois disto vale como
+// 'falhou' e a MESMA chave pode tentar de novo.
+const ENVIANDO_MAX_MS = 2 * 60 * 1000;
+// Modelo pronto so no status a que ele se refere. 'livre' (texto da pessoa, sem
+// modelo) so para quem despacha, em qualquer status: e o caminho para avisar
+// que a visita foi cancelada.
+const MODELO_DO_STATUS = { agendada: 'agendada', a_caminho: 'a_caminho', concluida: 'concluida' };
 // Ordem de preferencia do UNICO filtro de igualdade que vai para a consulta da
 // lista (o mais seletivo primeiro). Cada um tem indice (campo, criada_em desc) e
 // (campo, pop_id, criada_em desc) em firestore.indexes.json; o resto e em memoria.
@@ -83,6 +92,7 @@ const MODELOS_AVISO = {
     agendada: 'Olá, {nome}! Sua visita técnica está agendada para {data}, {janela}. Protocolo {protocolo}.',
     a_caminho: 'Olá, {nome}! O técnico {tecnico} está a caminho do seu endereço. Protocolo {protocolo}.',
     concluida: 'Olá, {nome}! A ordem de serviço {numero} foi concluída. Protocolo {protocolo}. Qualquer problema, é só responder esta mensagem.',
+    livre: 'Olá, {nome}! ',
 };
 const NOME_JANELA = { manha: 'no período da manhã', tarde: 'no período da tarde' };
 
@@ -671,14 +681,27 @@ function criarOs({ db, sse = null, agora = () => Date.now(), popPorId = null } =
         return String(modelo);
     }
 
-    /** Previa do aviso: o texto pronto (a pessoa edita) e o telefone que vai receber. */
+    /** Modelos que valem para esta OS agora: o do status dela e, para quem despacha, o 'livre'. */
+    const modelosPermitidos = (os, podeLivre) => [MODELO_DO_STATUS[os?.status], podeLivre ? 'livre' : null].filter(Boolean);
+    function exigirModeloDaOs(modelo, os, podeLivre) {
+        const permitidos = modelosPermitidos(os, podeLivre);
+        if (!permitidos.includes(modelo)) {
+            throw erro(409, 'modelo_fora_do_status', `Modelo "${modelo}" nao vale para OS "${os?.status}"`, { status: os?.status ?? null, permitidos });
+        }
+    }
+
+    /**
+     * Previa do aviso: o texto pronto (a pessoa edita) e o telefone que vai receber.
+     * `exigirMembro` (quem so executa): so OS em que esta, e sem o modelo 'livre'.
+     */
     async function previaAviso(id, modelo, { ator = null, exigirMembro = false } = {}) {
         const m = exigirModelo(modelo);
         const d = await col().doc(idValido(id)).get();
         if (!d.exists) throw naoEncontrada();
         const os = d.data() || {};
         if (exigirMembro && !ehMembro(os, ator)) throw naoEncontrada();
-        return { ok: true, modelo: m, texto: textoDoModelo(m, os), telefone: await telefoneDoAviso(os), modelos: Object.keys(MODELOS_AVISO) };
+        exigirModeloDaOs(m, os, !exigirMembro);
+        return { ok: true, modelo: m, texto: textoDoModelo(m, os), telefone: await telefoneDoAviso(os), modelos: modelosPermitidos(os, !exigirMembro) };
     }
 
     /**
@@ -686,7 +709,9 @@ function criarOs({ db, sse = null, agora = () => Date.now(), popPorId = null } =
      * texto final que ela conferiu. `entregar(telefone, texto)` vem da rota e
      * devolve { sucesso, erro? }. Ordem: reserva o evento (chave) numa transacao
      * -> entrega -> marca enviado/falhou. Clique duplo com a mesma chave nao manda
-     * duas vezes; falhou, a mesma chave tenta de novo.
+     * duas vezes; falhou (ou ficou preso em 'enviando' por mais de 2 min), a mesma
+     * chave tenta de novo. Modelo tem que casar com o status da OS (OS cancelada:
+     * so 'livre', de quem despacha). Teto de 5 avisos por hora por OS (429).
      */
     async function registrarAviso(id, corpo = {}, ator = null, { exigirMembro = false, entregar } = {}) {
         exigirChave(corpo);
@@ -702,22 +727,35 @@ function criarOs({ db, sse = null, agora = () => Date.now(), popPorId = null } =
         const pre = await ref.get();
         if (!pre.exists) throw naoEncontrada();
         if (exigirMembro && !ehMembro(pre.data(), ator)) throw naoEncontrada();
+        exigirModeloDaOs(modelo, pre.data(), !exigirMembro);
         const telefone = await telefoneDoAviso(pre.data());
         if (!telefone) throw erro(409, 'sem_telefone', 'Esta OS nao tem telefone do cliente (contato ou cadastro)');
 
-        const quando = new Date(agora()).toISOString();
+        const agoraMs = agora();
+        const quando = new Date(agoraMs).toISOString();
         const reserva = await db.runTransaction(async (tx) => {
             const atual = await carregar(tx, ref);
             if (exigirMembro && !ehMembro(atual, ator)) throw naoEncontrada();
+            exigirModeloDaOs(modelo, atual, !exigirMembro);
             const ja = await tx.get(evRef);
             if (ja.exists) {
                 const e = ja.data() || {};
                 if (e.texto !== t || e.modelo !== modelo) throw erro(409, 'chave_reusada', 'Esta chave ja foi usada com outro texto: gere uma chave nova.');
                 if (e.estado === 'enviado') return { repetido: true, evento: e, os: atual };
-                if (e.estado === 'enviando') throw erro(409, 'aviso_em_andamento', 'Este aviso ja esta sendo enviado');
+                const desde = Date.parse(e.enviando_desde ?? e.em ?? '');
+                const preso = !Number.isFinite(desde) || agoraMs - desde > ENVIANDO_MAX_MS;
+                if (e.estado === 'enviando' && !preso) throw erro(409, 'aviso_em_andamento', 'Este aviso ja esta sendo enviado');
             }
-            const evento = { tipo: 'aviso', modelo, texto: t, telefone, estado: 'enviando', erro: null, por: quem(ator), em: quando };
+            // Teto por OS: conta as tentativas da ultima hora (lista curta no proprio doc da OS).
+            const umaHora = agoraMs - 60 * 60 * 1000;
+            const recentes = (Array.isArray(atual.avisos_em) ? atual.avisos_em : []).filter((x) => Date.parse(x) > umaHora);
+            if (recentes.length >= AVISOS_POR_HORA) {
+                throw erro(429, 'avisos_demais', `Ja foram ${AVISOS_POR_HORA} avisos nesta OS na ultima hora. Espere um pouco.`);
+            }
+            const evento = { tipo: 'aviso', modelo, texto: t, telefone, estado: 'enviando', enviando_desde: quando, erro: null, por: quem(ator), em: quando };
             tx.set(evRef, evento);
+            // Sem mudar a `versao`: aviso nao e mudanca da OS (como o comentario).
+            tx.update(ref, { avisos_em: [...recentes, quando] });
             return { repetido: false, evento, os: atual };
         });
         if (reserva.repetido) {
@@ -862,5 +900,5 @@ function criarOs({ db, sse = null, agora = () => Date.now(), popPorId = null } =
 module.exports = {
     criarOs, corpoParaAuditoria, ErroOs, ligado, ehRotaDeOs, textoDoModelo,
     COLECAO, SUB_EVENTOS, MOTIVOS, STATUS, FINAIS, TRANSICOES, JANELAS, MOTIVOS_PENDENCIA, FILTRO_DE_CONSULTA, MODELOS_AVISO,
-    CONTADOR_PREFIXO, hojeBrt, faixaDe, numeroDe,
+    CONTADOR_PREFIXO, AVISOS_POR_HORA, ENVIANDO_MAX_MS, MODELO_DO_STATUS, hojeBrt, faixaDe, numeroDe,
 };

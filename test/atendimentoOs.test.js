@@ -549,6 +549,9 @@ describe('aviso manual ao cliente', () => {
         assert.ok(p.texto.includes('07/12/2026'), p.texto);
         assert.ok(p.texto.includes('tarde'), p.texto);
         assert.ok(p.texto.includes('2026-000001'), p.texto);
+        await erro(s.previaAviso(os.id, 'a_caminho'), 409, 'modelo_fora_do_status');
+        assert.deepStrictEqual(p.modelos, ['agendada', 'livre']);
+        await s.aCaminho(os.id, { versao: 1 }, campo);
         assert.ok((await s.previaAviso(os.id, 'a_caminho')).texto.includes('Campo'));
         await erro(s.previaAviso(os.id, 'promocao'), 400, 'modelo_invalido');
         await erro(s.previaAviso(os.id, 'agendada', { ator: { id: 'campo2' }, exigirMembro: true }), 404, 'nao_encontrado');
@@ -596,13 +599,15 @@ describe('aviso manual ao cliente', () => {
         const s = svc(db);
         const entregar = async () => ({ sucesso: true });
         const { os } = await gerar(s, { tecnico_id: 'ouro' }, 'o2');
-        assert.strictEqual((await s.previaAviso(os.id, 'concluida')).telefone, '81900000002', 'sem contato: celular do cadastro');
+        assert.strictEqual((await s.previaAviso(os.id, 'livre')).telefone, '81900000002', 'sem contato: celular do cadastro');
+        await s.agendar(os.id, { versao: 1, data: HOJE, janela: 'manha' }, ator, equipeOk);
         await erro(s.registrarAviso(os.id, { chave: 'aviso-0003', modelo: 'agendada', texto: 'oi' }, campo, { exigirMembro: true, entregar }), 404, 'nao_encontrado');
         assert.ok((await s.registrarAviso(os.id, { chave: 'aviso-0003', modelo: 'agendada', texto: 'oi' }, { id: 'ouro', nome: 'Campo Ouro' }, { exigirMembro: true, entregar })).ok);
         await erro(s.registrarAviso(os.id, { chave: 'aviso-0004', modelo: 'x', texto: 'oi' }, ator, { entregar }), 400, 'modelo_invalido');
         await erro(s.registrarAviso(os.id, { chave: 'aviso-0004', modelo: 'agendada', texto: '  ' }, ator, { entregar }), 400, 'texto_obrigatorio');
         await erro(s.registrarAviso(os.id, { chave: 'aviso-0004', modelo: 'agendada', texto: 'x'.repeat(1001) }, ator, { entregar }), 400, 'texto_longo');
         await erro(s.registrarAviso(os.id, { modelo: 'agendada', texto: 'oi' }, ator, { entregar }), 400, 'chave_obrigatoria');
+        await erro(s.previaAviso(os.id, 'livre', { ator: { id: 'ouro' }, exigirMembro: true }), 409, 'modelo_fora_do_status');
         await db.collection('atd_os').doc(os.id).set({ contato: null, cliente_id: null }, { merge: true });
         await erro(s.registrarAviso(os.id, { chave: 'aviso-0005', modelo: 'agendada', texto: 'oi' }, ator, { entregar }), 409, 'sem_telefone');
     });
@@ -638,5 +643,59 @@ describe('flag e datas', () => {
         const r = await gerar(svc(db), { tecnico_id: 'campo', data: HOJE, janela: 'tarde' });
         assert.strictEqual(r.os.status, 'agendada', '07/12 ainda e hoje em BRT');
         await erro(gerar(svc(db), { tecnico_id: 'campo', data: '2026-12-06', janela: 'tarde' }), 400, 'data_passada');
+    });
+});
+
+describe('revisao do PR da E2', () => {
+    const entregarOk = async () => ({ sucesso: true });
+
+    test('aviso preso em "enviando" por mais de 2 min: a MESMA chave tenta de novo; antes disso, 409', async () => {
+        const db = banco();
+        const s = svc(db);
+        const { os } = await gerar(s, { tecnico_id: 'campo', data: HOJE, janela: 'manha' });
+        const c = { chave: 'aviso-preso-1', modelo: 'agendada', texto: 'Oi' };
+        // processo caiu entre a reserva e a marca: entregar nunca volta
+        const pendurado = s.registrarAviso(os.id, c, ator, { entregar: () => new Promise(() => {}) });
+        await new Promise((ok) => setImmediate(ok));
+        const ev = () => db._docs(`atd_os/${os.id}/eventos`).map(([, e]) => e).find((e) => e.tipo === 'aviso');
+        assert.strictEqual(ev().estado, 'enviando');
+        assert.strictEqual(ev().enviando_desde, new Date(T0).toISOString());
+        relogio = T0 + 60 * 1000;
+        await erro(s.registrarAviso(os.id, c, ator, { entregar: entregarOk }), 409, 'aviso_em_andamento');
+        relogio = T0 + OS.ENVIANDO_MAX_MS + 1000;
+        const r = await s.registrarAviso(os.id, c, ator, { entregar: entregarOk });
+        assert.strictEqual(r.evento.estado, 'enviado');
+        assert.strictEqual(db._docs(`atd_os/${os.id}/eventos`).filter(([, e]) => e.tipo === 'aviso').length, 1, 'mesmo evento, sem duplicar');
+        void pendurado;
+    });
+
+    test('modelo tem que casar com o status; OS cancelada so aceita "livre" de quem despacha', async () => {
+        const db = banco();
+        const s = svc(db);
+        const { os } = await gerar(s, { tecnico_id: 'campo', data: HOJE, janela: 'manha' });
+        const enviar = (modelo, extra = {}, quemA = ator) => s.registrarAviso(os.id, { chave: `m-${++seq}-chave`, modelo, texto: 'Oi' }, quemA, { entregar: entregarOk, ...extra });
+        await erro(enviar('a_caminho'), 409, 'modelo_fora_do_status');
+        await erro(enviar('concluida'), 409, 'modelo_fora_do_status');
+        assert.ok((await enviar('agendada')).ok);
+        await erro(enviar('livre', { exigirMembro: true }, campo), 409, 'modelo_fora_do_status');
+        await s.aCaminho(os.id, { versao: 1 }, campo);
+        await erro(enviar('agendada', { exigirMembro: true }, campo), 409, 'modelo_fora_do_status');
+        assert.ok((await enviar('a_caminho', { exigirMembro: true }, campo)).ok, 'tecnico avisa a caminho na OS dele');
+        await s.cancelar(os.id, { versao: 2, motivo: 'Cliente desistiu' }, ator);
+        for (const m of ['agendada', 'a_caminho', 'concluida']) await erro(enviar(m), 409, 'modelo_fora_do_status');
+        await erro(enviar('livre', { exigirMembro: true }, campo), 409, 'modelo_fora_do_status');
+        assert.ok((await enviar('livre')).ok, 'despacho avisa o cancelamento com texto livre');
+    });
+
+    test('teto: 5 avisos por hora por OS (429); passou a hora, libera; nao muda a versao', async () => {
+        const db = banco();
+        const s = svc(db);
+        const { os } = await gerar(s, { tecnico_id: 'campo', data: HOJE, janela: 'manha' });
+        const enviar = () => s.registrarAviso(os.id, { chave: `teto-${++seq}-chave`, modelo: 'agendada', texto: 'Oi' }, ator, { entregar: entregarOk });
+        for (let i = 0; i < OS.AVISOS_POR_HORA; i++) { relogio = T0 + i * 1000; await enviar(); }
+        await erro(enviar(), 429, 'avisos_demais');
+        assert.strictEqual(db._doc('atd_os', os.id).versao, 1);
+        relogio = T0 + 60 * 60 * 1000 + 1000;
+        assert.ok((await enviar()).ok);
     });
 });
