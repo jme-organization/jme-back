@@ -1268,24 +1268,32 @@ de WhatsApp é o **aviso manual** (`/avisar`), sempre pelo clique de uma pessoa.
 | Método | Rota | Permissão | Corpo / query |
 |---|---|---|---|
 | POST | `/api/atendimento/ocorrencias/:id/os` | `os.despachar` | `{ chave, motivo, prioridade?, externa?, descricao?, servico_id?, tecnico_id?, auxiliares?: [até 3], data?, janela?: manha\|tarde\|horario, hora? }` → 201 (200 `repetido`). Ocorrência tem que estar em aberto e com contrato. Com técnico + agenda nasce `agendada`. POP, cliente e endereço saem do contrato, nunca do corpo. Resposta traz `sobreposicao` (aviso, não bloqueia) |
-| GET | `/api/atendimento/os` | `os.ver` | `status` (ou `em_aberto`), `motivo`, `tecnico_id`, `ocorrencia_id`, `contrato_id`, `data` (AAAA-MM-DD), `de`+`ate` (agenda, até 31 dias, ordem por dia), `pop`, `limite` (1–200, padrão 50), `cursor` (= `proximo`) |
+| GET | `/api/atendimento/os` | `os.ver` | `status` (ou `em_aberto`), `motivo`, `tecnico_id`, `ocorrencia_id`, `contrato_id`, `data` (AAAA-MM-DD), `de`+`ate` (agenda, até 31 dias, ordem por dia), `pop`, `limite` (1–200, padrão 50), `cursor` (= `proximo`). Acesso com mais de 30 POPs sem `?pop=` = 400 `pops_demais` |
 | GET | `/api/atendimento/os/minhas` | `os.executar` | — "Minhas OS do dia": as do usuário (técnico ou auxiliar) agendadas para hoje (BRT) ou atrasadas, a caminho e em execução, na ordem do trabalho. `{ hoje, itens, cortado }` |
 | GET | `/api/atendimento/os/:id` | `os.ver` ou `os.executar` | — OS + `eventos` (até 200). Sem `os.ver`: só OS em que a pessoa está (senão 404) |
 | POST | `/api/atendimento/os/:id/atribuir` | `os.despachar` | `{ versao, tecnico_id \| null, auxiliares? }` — só em `aberta`/`agendada`/`pendente` |
 | POST | `/api/atendimento/os/:id/agendar` | `os.despachar` | `{ versao, data, janela, hora?, tecnico_id?, auxiliares? }` — agenda ou reagenda (`→ agendada`); exige técnico |
 | POST | `/api/atendimento/os/:id/cancelar` | `os.despachar` | `{ versao, motivo }` |
-| POST | `/api/atendimento/os/:id/a-caminho` | `os.executar` | `{ versao }` |
-| POST | `/api/atendimento/os/:id/checkin` | `os.executar` | `{ versao, geo?: { lat, lng, precisao_m? }, motivo_sem_gps? }` — sem `geo` grava `sem_gps: true` |
+| POST | `/api/atendimento/os/:id/a-caminho` | `os.executar` | `{ versao }` — não confere o dia da agenda (ver abaixo) |
+| POST | `/api/atendimento/os/:id/checkin` | `os.executar` | `{ versao, geo?: { lat, lng, precisao_m? }, motivo_sem_gps? }` — sem `geo` grava `sem_gps: true`; não confere o dia da agenda |
 | POST | `/api/atendimento/os/:id/pendente` | `os.executar` | `{ versao, motivo: cliente_ausente\|falta_material\|outra_visita\|outro, texto? (obrigatório em outro), geo? }` |
 | POST | `/api/atendimento/os/:id/concluir` | `os.executar` | `{ versao, servico_prestado?, geo? }` → `ocorrencia: { id, os_em_aberto, sugerir_encerrar }` (só sugere; não encerra) |
 | POST | `/api/atendimento/os/:id/comentarios` | `os.executar` ou `os.despachar` | `{ chave, texto }` (em OS fechada vira `nota_interna`) |
-| GET | `/api/atendimento/os/:id/aviso` | `os.despachar` ou `os.executar` | `?modelo=agendada\|a_caminho\|concluida` → `{ texto, telefone, modelos }` (texto pronto para a pessoa editar) |
-| POST | `/api/atendimento/os/:id/avisar` | `os.despachar` ou `os.executar` | `{ chave, modelo, texto }` → 201 (200 `repetido`: a mesma chave não manda duas vezes). Telefone sai da OS/cadastro, nunca do corpo. Falha no envio: 502 (503 sem WhatsApp) `aviso_nao_enviado`, e a mesma chave tenta de novo. Vira evento `aviso` da OS e mensagem na conversa do cliente |
+| GET | `/api/atendimento/os/:id/aviso` | `os.despachar` ou `os.executar` | `?modelo=agendada\|a_caminho\|concluida\|livre` → `{ texto, telefone, modelos }` (texto pronto para a pessoa editar; `modelos` = os que valem para esta OS agora) |
+| POST | `/api/atendimento/os/:id/avisar` | `os.despachar` ou `os.executar` | `{ chave, modelo, texto }` → 201 (200 `repetido`: a mesma chave não manda duas vezes). Telefone sai da OS/cadastro, nunca do corpo. Falha no envio: 502 (503 sem WhatsApp) `aviso_nao_enviado`, e a mesma chave tenta de novo; aviso preso em envio por mais de 2 min também libera a mesma chave (antes disso, 409 `aviso_em_andamento`). Até 5 avisos por hora por OS (429 `avisos_demais`). Vira evento `aviso` da OS e mensagem na conversa do cliente |
+
+**Modelo × status:** `agendada` só em OS agendada, `a_caminho` só a caminho, `concluida` só concluída; fora disso
+409 `modelo_fora_do_status` (com `permitidos`). `livre` (texto da pessoa) só para quem tem `os.despachar`, em
+qualquer status: é o único aviso possível em OS cancelada.
+
+**A caminho e check-in não olham o dia da agenda** (de propósito): o técnico pode adiantar uma OS agendada para
+outro dia, se terminou cedo ou o cliente pediu. O dia vale para a "Minhas OS do dia" e para o `atrasada`.
 
 Quem só tem `os.executar` (técnico de campo) mexe e avisa **só nas OS em que está** (técnico ou auxiliar):
 fora delas, 404. `os.despachar` ou acesso total mexe em qualquer OS dos POPs da pessoa. POP restrito: OS de
 outro POP (ou sem POP) = 404 em todas as rotas com `:id`. Equipe (técnico/auxiliares) precisa executar OS e ver
-o POP da OS (409 `equipe_sem_acesso`).
+o POP da OS (409 `equipe_sem_acesso`). A `sobreposicao` (gerar, atribuir, agendar) traz `total` e a lista `os`
+só com as OS dos POPs de quem pede; as de outro POP contam em `total` e `ocultas`, sem id nem número.
 
 Status: `aberta → agendada → a_caminho → em_execucao → concluida`, com `pendente` (volta por `agendar`) e
 `cancelada` de qualquer não final. Transição proibida = 409 `transicao_invalida`; `versao` velha = 409
@@ -1293,7 +1301,9 @@ Status: `aberta → agendada → a_caminho → em_execucao → concluida`, com `
 `reagendada`, `atribuicao`, `a_caminho`, `checkin`, `pendente`, `concluida`, `cancelada`, `comentario`,
 `nota_interna`, `aviso`, `migrada`. GPS só no check-in e no check-out, com 5 casas; a coordenada não vai para
 a auditoria. Migração dos agendamentos futuros: `node scripts/migrarAgendamentos.js` (simula) / `--gravar` na
-virada, junto com a tela de OS do painel; a OS migrada nasce `aberta`, com a agenda e **sem técnico**.
+virada, junto com a tela de OS do painel; a OS migrada nasce `aberta`, com a agenda e **sem técnico**. Prazo,
+criação e ano do número são os da migração (data original em `legado.criado_em`); OS sem contrato ganha
+`sem_contrato: true` e sai listada no relatório do script.
 
 ## Conversas — apagar mensagem
 
