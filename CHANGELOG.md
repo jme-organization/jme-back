@@ -5,6 +5,20 @@ Todas as mudanças relevantes deste projeto. Formato baseado em
 
 ## [Não lançado]
 
+## [1.21.0] - 2026-12-10
+
+### Adicionado
+
+- Ordem de serviço básica do atendimento (fatia E2), atrás de `OS_ENABLED` (desligada): gerar OS da ocorrência, atribuir técnico e auxiliares, agendar, a caminho, check-in, pendente, concluir, cancelar, comentários e eventos; "Minhas OS do dia"; aviso manual ao cliente com modelo conferido pelo status e teto por OS; migração de `agendamentos` que só grava com `--gravar`; 18 índices em `atd_os` (#7)
+
+### Corrigido
+
+- Teste de substituição do carnê não depende mais da data do dia: a rota aceita relógio injetado (#8)
+
+### Dependências
+
+- pino 10.4.0 e actions/checkout v7 (#5, #1)
+
 ## [1.17.1] - 2026-12-08
 
 ### Corrigido
