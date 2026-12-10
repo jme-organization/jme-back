@@ -8,8 +8,10 @@ const { criarFluxo, ErroFluxo } = require('../services/efi/carneFluxo');
 const { criarSubstituicao } = require('../services/efi/substituicao');
 
 module.exports = function setupEfiCarneRoutes(app, ctx) {
-    const fluxo = () => criarFluxo({ db: ctx.db, efi, agora: () => Date.now() });
-    const subst = () => criarSubstituicao({ db: ctx.db, efi, fluxo: fluxo(), agora: () => Date.now() });
+    // Relogio: `ctx.relogio()` quando o teste injeta um (numero em ms); senao, o de verdade.
+    const agora = () => { const t = typeof ctx.relogio === 'function' ? ctx.relogio() : NaN; return Number.isFinite(t) ? t : Date.now(); };
+    const fluxo = () => criarFluxo({ db: ctx.db, efi, agora });
+    const subst = () => criarSubstituicao({ db: ctx.db, efi, fluxo: fluxo(), agora });
     const quem = (req) => req.ator?.nome || req.ator?.id || 'painel';
 
     // Traduz ErroFluxo/ErroValidacao em HTTP; o resto e 500 generico.
