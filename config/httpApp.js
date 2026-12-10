@@ -66,6 +66,15 @@ function configurarHttp(app, opcoes = {}) {
     // Logado: teto por pessoa (o anonimo ja passou pelo teto por IP acima).
     app.use(rateLimiter.limitePorPessoa);
 
+    // Fatia E2 (OS): flag OS_ENABLED desligada = 404 em toda rota de OS, ANTES da
+    // porta de permissao e da auditoria: nao le usuario e nao grava nada. Depois
+    // do requireAuth de proposito (sem credencial continua 401, como toda rota).
+    const OS = require('../services/atendimento/os');
+    app.use((req, res, next) => {
+        if (!OS.ehRotaDeOs(req.path) || OS.ligado()) return next();
+        return res.status(404).json({ ok: false, erro: 'Ordens de servico desligadas (OS_ENABLED)', codigo: 'os_desligada' });
+    });
+
     // Porta de permissao (plano acesso-e-auditoria): pessoa -> permissao -> auditoria.
     // O banco vem do index.js; o teste instala o Firestore falso no config/firebase.
     const obterDb = () => opcoes.db || require('./firebase').db;

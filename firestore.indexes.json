@@ -480,6 +480,286 @@
           "order": "ASCENDING"
         }
       ]
+    },
+    {
+      "collectionGroup": "atd_os",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "pop_id",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "criada_em",
+          "order": "DESCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "atd_os",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "ocorrencia_id",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "criada_em",
+          "order": "DESCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "atd_os",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "ocorrencia_id",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "pop_id",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "criada_em",
+          "order": "DESCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "atd_os",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "contrato_id",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "criada_em",
+          "order": "DESCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "atd_os",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "contrato_id",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "pop_id",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "criada_em",
+          "order": "DESCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "atd_os",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "tecnico_id",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "criada_em",
+          "order": "DESCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "atd_os",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "tecnico_id",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "pop_id",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "criada_em",
+          "order": "DESCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "atd_os",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "agenda_data",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "criada_em",
+          "order": "DESCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "atd_os",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "agenda_data",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "pop_id",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "criada_em",
+          "order": "DESCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "atd_os",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "status",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "criada_em",
+          "order": "DESCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "atd_os",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "status",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "pop_id",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "criada_em",
+          "order": "DESCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "atd_os",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "em_aberto",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "criada_em",
+          "order": "DESCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "atd_os",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "em_aberto",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "pop_id",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "criada_em",
+          "order": "DESCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "atd_os",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "motivo",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "criada_em",
+          "order": "DESCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "atd_os",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "motivo",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "pop_id",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "criada_em",
+          "order": "DESCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "atd_os",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "pop_id",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "agenda_data",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "atd_os",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "equipe",
+          "arrayConfig": "CONTAINS"
+        },
+        {
+          "fieldPath": "em_aberto",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "atd_os",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "equipe",
+          "arrayConfig": "CONTAINS"
+        },
+        {
+          "fieldPath": "agenda_data",
+          "order": "ASCENDING"
+        }
+      ]
     }
   ],
   "fieldOverrides": [

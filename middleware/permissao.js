@@ -191,6 +191,15 @@ async function popDoAlvoDeRede(db, tipo, corpo = {}, params = {}) {
         const popId = d.exists ? d.data()?.pop_id : null;
         return popId === null || popId === undefined ? null : popRede.popPorId(db, popId);
     }
+    if (tipo === 'atd_os') {
+        // Fatia E2: POP gravado na OS (do contrato da ocorrencia, quando ela nasceu).
+        // OS que nao existe ou sem POP = so quem ve todos os POPs (404 para o resto).
+        const id = String(params.id ?? '').trim();
+        if (!/^[A-Za-z0-9_.-]{1,100}$/.test(id)) return null;
+        const d = await db.collection('atd_os').doc(id).get();
+        const popId = d.exists ? d.data()?.pop_id : null;
+        return popId === null || popId === undefined ? null : popRede.popPorId(db, popId);
+    }
     if (tipo === 'onu') return popRede.popDaOnu(db, corpo.onuId, corpo.phyAddr);
     if (tipo === 'pon') return popRede.popDaPon(db, corpo.slot, corpo.pon);
     if (tipo === 'contrato_url') {

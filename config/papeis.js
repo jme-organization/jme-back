@@ -63,6 +63,11 @@ const PERMISSOES = {
     'ocorrencia.abrir':      { grupo: 'escrita', descricao: 'Abrir ocorrencia e comentar' },
     'ocorrencia.gerenciar':  { grupo: 'escrita', pop: true, descricao: 'Classificar, mudar responsavel, encerrar e cancelar ocorrencia' },
     'atendimento.configurar': { grupo: 'sistema', pedivel: false, descricao: 'Cadastros do atendimento: setores, tipos, tags, origens e prazos (SLA)' },
+    // Fatia E2 (plano ocorrencias-e-os, secao 9): ordens de servico. Quem so
+    // executa (sem os.ver) ve e mexe SO nas OS em que esta (tecnico ou auxiliar).
+    'os.ver':                { grupo: 'leitura', pop: true, descricao: 'Ver todas as OS e a agenda (so dos POPs do usuario)' },
+    'os.despachar':          { grupo: 'escrita', pop: true, descricao: 'Gerar OS da ocorrencia, atribuir tecnico, agendar, cancelar e avisar o cliente' },
+    'os.executar':           { grupo: 'escrita', pop: true, descricao: 'A caminho, check-in, pendente, concluir e avisar o cliente nas OS em que esta' },
     'aviso_rede.editar':     { grupo: 'escrita', descricao: 'Avisar queda de rede para o bot' },
     'rede.derrubar_sessao':  { grupo: 'rede', pop: true, descricao: 'Derrubar sessao PPPoE' },
     // Bloqueio de verdade (plano bloqueio-de-verdade, fatia 1): troca a senha PPPoE
@@ -113,6 +118,7 @@ const PAPEIS = {
             'painel.ver', 'clientes.ver', 'rede.ver', 'atendimento.ver', 'atendimento.operar',
             'cliente.cadastrar', 'cliente.editar', 'aviso_rede.editar',
             'ocorrencia.ver', 'ocorrencia.abrir', 'ocorrencia.gerenciar',
+            'os.ver', 'os.despachar', 'os.executar',
             'rede.reset_onu', 'rede.derrubar_sessao', 'rede.autorizar_onu', 'rede.desautorizar_onu',
             'rede.trocar_mac', 'senha_pppoe.ver', 'servico.rede_editar',
         ],
@@ -124,6 +130,8 @@ const PAPEIS = {
             'painel.ver', 'clientes.ver', 'rede.ver',
             'baixar', 'cliente.cadastrar', 'rede.derrubar_sessao', 'rede.reset_onu', 'senha_pppoe.ver',
             'ocorrencia.ver', 'ocorrencia.abrir',
+            // Fatia E2: so as OS em que esta (sem os.ver); nao gera OS (item 5 do plano, padrao conservador).
+            'os.executar',
         ],
     },
     socio_pop: {
@@ -131,7 +139,7 @@ const PAPEIS = {
         // Sem auditoria.ver (decisao do dono na revisao de seguranca): o dono
         // concede avulso em `extras` se quiser.
         descricao: 'So leitura de todos os POPs. Nenhuma escrita.',
-        permissoes: [...LEITURA_TUDO, 'ocorrencia.ver'],
+        permissoes: [...LEITURA_TUDO, 'ocorrencia.ver', 'os.ver'],
     },
     atendente: {
         nome: 'Atendente', atribuivel: true, duracao: '12h',
@@ -141,6 +149,7 @@ const PAPEIS = {
             'cobranca.disparar', 'promessa.gerenciar', 'baixar', 'carne.entregar',
             'aviso_rede.editar', 'rede.derrubar_sessao',
             'ocorrencia.ver', 'ocorrencia.abrir', 'ocorrencia.gerenciar',
+            'os.ver', 'os.despachar',
         ],
     },
     recebedor: {
