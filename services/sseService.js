@@ -7,7 +7,8 @@ const cacheLeituras = require('./cacheLeituras');
 // avisa o painel mas deixa o cache em paz.
 // 'ocorrencias' (fatia E1) tambem fica de fora de proposito: nenhuma rota
 // cacheada le `atd_ocorrencias` (a fila e lida direto, com limite e cursor), e a
-// escrita pela API ja invalida o cache no routes/index.js.
+// escrita pela API ja invalida o cache no routes/index.js. O mesmo vale para
+// 'os' (fatia E2): a lista e a "Minhas OS" leem `atd_os` direto.
 const RECURSOS_QUE_INVALIDAM = new Set(['clientes', 'promessas', 'chamados', 'cancelamentos']);
 
 class SSEService {

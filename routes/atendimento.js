@@ -1,7 +1,11 @@
 // routes/atendimento.js
 // =====================================================
 // Fatia E1 (plano .specs/planos/ocorrencias-e-os.md): ocorrencias com protocolo
-// e os cadastros do atendimento. Rota fina: a regra mora em services/atendimento/*.
+// e os cadastros do atendimento. Fatia E2: ordens de servico (gerar da
+// ocorrencia, despacho, agenda, Minhas OS do dia), atras de `OS_ENABLED`
+// (desligada = 404 em config/httpApp.js, antes da porta). Rota fina: a regra
+// mora em services/atendimento/*. O aviso ao cliente (unico envio de WhatsApp
+// da fase E) mora em routes/atendimentoAviso.js.
 //
 // Desligado por padrao: `ATENDIMENTO_V2_ENABLED` diferente de 'true' = 503 em
 // todo /api/atendimento. Permissao, POP e auditoria ficam na porta
@@ -19,6 +23,7 @@ const popRede = require('../services/popRede');
 const { resolverAcesso } = require('../config/papeis');
 const CFG = require('../services/atendimento/config');
 const OC = require('../services/atendimento/ocorrencias');
+const OS = require('../services/atendimento/os');
 
 module.exports = function setupAtendimentoRoutes(app, ctx) {
     const servico = () => OC.criarOcorrencias({ db: ctx.db, sse: ctx.sseService, popPorId: popRede.popPorId });
@@ -131,5 +136,87 @@ module.exports = function setupAtendimentoRoutes(app, ctx) {
             req.alvoAuditoria = alvoDe(r.ocorrencia);
             res.json(r);
         } catch (e) { tratar(res, e, 'atendimento-classificar'); }
+    });
+
+    // ── ordens de servico (fatia E2) ──
+    // Nada aqui escreve na rede, manda WhatsApp ou fala com o SGP: so registra.
+    const os = () => OS.criarOs({ db: ctx.db, sse: ctx.sseService, popPorId: popRede.popPorId });
+    const restritoDe = (req) => escopo.filtroDePop(req) !== null;
+    const podePopDe = (req) => (pop) => !restritoDe(req) || (pop !== null && escopo.popPermitido(req, pop));
+    const conferirPessoas = { acessoDe: resolverAcesso, popPermitidoPara: (acesso, pop) => escopo.popPermitido({ acesso }, pop) };
+    // Despacho (os.despachar) ou acesso total mexe em qualquer OS do POP; quem so
+    // executa, so nas OS em que esta (tecnico ou auxiliar).
+    const despacha = (req) => escopo.temPermissao(req.acesso, 'os.despachar');
+    const alvoOs = (o) => (o ? {
+        os_id: o.id, os_numero: o.numero ?? null, ocorrencia: o.ocorrencia_id ?? null, protocolo: o.protocolo ?? null,
+        contrato_id: o.contrato_id ?? null, cad_cliente: o.cliente_id ?? null,
+    } : undefined);
+    const responder = (req, res, r, status = 200) => { req.alvoAuditoria = alvoOs(r.os); res.status(status).json(r); };
+
+    app.post('/api/atendimento/ocorrencias/:id/os', async (req, res) => {
+        try {
+            const r = await os().gerar(req.params.id, req.body || {}, req.ator, { podePop: podePopDe(req), ...conferirPessoas });
+            responder(req, res, r, r.repetido ? 200 : 201);
+        } catch (e) { tratar(res, e, 'os-gerar'); }
+    });
+
+    app.get('/api/atendimento/os', async (req, res) => {
+        try {
+            const q = req.query || {};
+            const filtros = {
+                status: q.status, motivo: q.motivo, tecnico_id: q.tecnico_id, ocorrencia_id: q.ocorrencia_id, contrato_id: q.contrato_id,
+                data: q.data, de: q.de, ate: q.ate, cursor: q.cursor, limite: q.limite === undefined ? undefined : Number(q.limite),
+            };
+            for (const [k, v] of Object.entries(filtros)) if (Array.isArray(v) || (v !== undefined && typeof v === 'object')) return res.status(400).json({ ok: false, erro: `${k} invalido`, codigo: 'filtro_invalido' });
+            if (Array.isArray(q.pop) || (q.pop !== undefined && typeof q.pop === 'object')) return res.status(400).json({ ok: false, erro: 'pop invalido', codigo: 'filtro_invalido' });
+            const precisaPops = (q.pop !== undefined && q.pop !== '') || restritoDe(req);
+            const pops = precisaPops ? await popsDaCopia() : [];
+            if (q.pop !== undefined && q.pop !== '') {
+                const achados = pops.filter((p) => casa(q.pop, p));
+                if (achados.length !== 1) return res.status(400).json({ ok: false, erro: 'POP desconhecido', codigo: 'pop_desconhecido' });
+                if (!escopo.popPermitido(req, achados[0])) return res.status(403).json({ ok: false, erro: 'POP fora do seu acesso', codigo: 'pop_negado' });
+                filtros.pop_id = achados[0].id;
+            }
+            const popIds = restritoDe(req) ? pops.filter((p) => escopo.popPermitido(req, p)).map((p) => p.id) : null;
+            res.json(await os().listar(filtros, { popIds }));
+        } catch (e) { tratar(res, e, 'os-listar'); }
+    });
+
+    // Antes de /os/:id (o Express casa na ordem de registro).
+    app.get('/api/atendimento/os/minhas', async (req, res) => {
+        try { res.json(await os().minhas(req.ator, { podePop: podePopDe(req) })); }
+        catch (e) { tratar(res, e, 'os-minhas'); }
+    });
+
+    app.get('/api/atendimento/os/:id', async (req, res) => {
+        try {
+            const exigirMembro = !escopo.temPermissao(req.acesso, 'os.ver');
+            res.json(await os().ver(req.params.id, { ator: req.ator, exigirMembro }));
+        } catch (e) { tratar(res, e, 'os-ver'); }
+    });
+
+    app.post('/api/atendimento/os/:id/atribuir', async (req, res) => {
+        try { responder(req, res, await os().atribuir(req.params.id, req.body || {}, req.ator, conferirPessoas)); }
+        catch (e) { tratar(res, e, 'os-atribuir'); }
+    });
+    app.post('/api/atendimento/os/:id/agendar', async (req, res) => {
+        try { responder(req, res, await os().agendar(req.params.id, req.body || {}, req.ator, conferirPessoas)); }
+        catch (e) { tratar(res, e, 'os-agendar'); }
+    });
+    app.post('/api/atendimento/os/:id/cancelar', async (req, res) => {
+        try { responder(req, res, await os().cancelar(req.params.id, req.body || {}, req.ator)); }
+        catch (e) { tratar(res, e, 'os-cancelar'); }
+    });
+    for (const [caminho, acao] of [['a-caminho', 'aCaminho'], ['checkin', 'checkin'], ['pendente', 'pendente'], ['concluir', 'concluir']]) {
+        app.post(`/api/atendimento/os/:id/${caminho}`, async (req, res) => {
+            try { responder(req, res, await os()[acao](req.params.id, req.body || {}, req.ator, { podeQualquer: despacha(req) })); }
+            catch (e) { tratar(res, e, `os-${caminho}`); }
+        });
+    }
+    app.post('/api/atendimento/os/:id/comentarios', async (req, res) => {
+        try {
+            const r = await os().comentar(req.params.id, req.body || {}, req.ator, { podeQualquer: despacha(req) });
+            responder(req, res, r, r.repetido ? 200 : 201);
+        } catch (e) { tratar(res, e, 'os-comentar'); }
     });
 };
