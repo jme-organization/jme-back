@@ -27,7 +27,7 @@ jobs:
     env:
       HOST: ${{ secrets.VPS_HOST }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Configurar SSH
         env:

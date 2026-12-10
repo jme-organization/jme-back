@@ -25,6 +25,8 @@ module.exports = function setupRoutes(app, ctx) {
     require('./logs')(app, ctx);
     require('./chamados')(app, ctx);
     require('./atendimento')(app, ctx);
+    // Fatia E2: aviso manual ao cliente da OS (depois do atendimento: a flag dele vale aqui).
+    require('./atendimentoAviso')(app, ctx);
     require('./cancelamentos')(app, ctx);
     require('./instalacoes')(app, ctx);
     require('./relatorios')(app, ctx);

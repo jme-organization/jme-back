@@ -3,7 +3,7 @@
 // doc().get(), doc().collection() (subcolecao: chave 'pai/id/sub' nos dados), getAll,
 // where(==|in|<|<=|>|>=), orderBy('__name__' ou campo, asc|desc), select (no-op),
 // startAfter (id em string OU snapshot de doc, respeitando o orderBy), limit, count(), batch().
-// Registra cada consulta (`consultas`) pra o teste provar que nenhuma roda sem limit;
+// Registra cada consulta (`consultas`, com filtros e orderBy) pra o teste provar que nenhuma roda sem limit;
 // com `{ exigirLimit: true }` a consulta sem limit LANCA. `escritas.total` conta
 // documentos gravados/apagados (set, update, delete, add e cada operacao de batch).
 // `leituras` conta o que o Firestore cobraria: `docs` (docs devolvidos em consultas),
@@ -110,7 +110,7 @@ function criarFirestoreFalso(dados = {}, { exigirLimit = false } = {}) {
                 return { data: () => ({ count: n }) };
             } }),
             async get() {
-                consultas.push({ colecao: nome, limite: estado.limite, filtros: estado.filtros });
+                consultas.push({ colecao: nome, limite: estado.limite, filtros: estado.filtros, ordem: estado.ordem });
                 if (exigirLimit && !estado.limite) throw new Error(`consulta sem limit em ${nome}`);
                 let ids = filtrar();
                 const dep = estado.depois;

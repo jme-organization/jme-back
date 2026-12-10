@@ -386,7 +386,7 @@ describe('trava por carne', () => {
 describe('rotas', () => {
     test('validacoes que falham antes da Efi', async () => {
         montar();
-        const app = express(); app.use(express.json()); setupRotas(app, { db });
+        const app = express(); app.use(express.json()); setupRotas(app, { db, relogio: () => AGORA });   // relogio fixo: o teste nao depende do dia em que roda
         assert.strictEqual((await request(app).post('/api/efi/cliente/c1/cancelar-parcelas').send({})).status, 400);
         assert.strictEqual((await request(app).post('/api/efi/carne/antigo/substituir').send({ motivo: 'novo' })).status, 400);
         assert.strictEqual((await request(app).post('/api/efi/carne/nao-existe/substituir/simular').send(troca())).status, 404);

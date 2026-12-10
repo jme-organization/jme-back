@@ -318,6 +318,10 @@ function corpoDeAtendimento({ chave = false, versao = false } = {}) {
 const corpoAtd = (acao) => (req) => require('../services/atendimento/ocorrencias').corpoParaAuditoria(acao, req.body || {});
 const corpoAtdConfig = (req) => require('../services/atendimento/config').corpoParaAuditoria(String(req.rotaParams?.tipo ?? ''), req.body || {});
 const ATD_OCORRENCIA = { popRede: 'atd_ocorrencia', alvo: (p) => ({ ocorrencia: p.id ?? null }), chaveAlvo: ['ocorrencia'] };
+// Fatia E2 (OS, flag OS_ENABLED): POP gravado na OS (fora do acesso = 404); quem
+// so executa e conferido no handler (so as OS em que esta).
+const corpoOs = (acao) => (req) => require('../services/atendimento/os').corpoParaAuditoria(acao, req.body || {});
+const ATD_OS = { popRede: 'atd_os', alvo: (p) => ({ os_id: p.id ?? null }), chaveAlvo: ['os_id'] };
 
 // Chat da IA: a pergunta inteira ja vai para ia_logs; na auditoria fica so o comeco.
 const corpoIaChat = (req) => ({ texto: typeof req.body?.texto === 'string' ? req.body.texto.slice(0, 200) : null });
@@ -540,6 +544,28 @@ const TABELA = [
     ['POST', ['/api/atendimento/ocorrencias/:id/responsavel'], 'ocorrencia.gerenciar', { ...ATD_OCORRENCIA, validar: corpoDeAtendimento({ versao: true }), corpoAuditoria: corpoAtd('responsavel') }],
     ['POST', ['/api/atendimento/ocorrencias/:id/comentarios'], 'ocorrencia.abrir', { ...ATD_OCORRENCIA, validar: corpoDeAtendimento({ chave: true }), corpoAuditoria: corpoAtd('comentario') }],
     ['PATCH', ['/api/atendimento/ocorrencias/:id'], 'ocorrencia.gerenciar', { ...ATD_OCORRENCIA, validar: corpoDeAtendimento({ versao: true }), corpoAuditoria: corpoAtd('classificar') }],
+
+    // ── ordens de servico (fatia E2, flag OS_ENABLED: desligada = 404 antes desta porta) ──
+    // Nada aqui escreve na rede ou no SGP; so o "avisar" manda WhatsApp, pelo clique de uma pessoa.
+    // Gerar: da ocorrencia (POP dela na porta; o da OS sai do contrato, no servico).
+    ['POST', ['/api/atendimento/ocorrencias/:id/os'], 'os.despachar', { ...ATD_OCORRENCIA, validar: corpoDeAtendimento({ chave: true }), corpoAuditoria: corpoOs('gerar') }],
+    // Lista: o handler recorta pelos POPs de quem pede (pop_id gravado na OS).
+    ['GET', ['/api/atendimento/os'], 'os.ver'],
+    // Minhas OS do dia: as do usuario logado (tecnico ou auxiliar), recortadas pelo POP.
+    ['GET', ['/api/atendimento/os/minhas'], 'os.executar'],
+    // Ver: quem so executa (sem os.ver) so ve OS em que esta (senao 404, no handler).
+    ['GET', ['/api/atendimento/os/:id'], ['os.ver', 'os.executar'], { popRede: 'atd_os' }],
+    ['POST', ['/api/atendimento/os/:id/atribuir'], 'os.despachar', { ...ATD_OS, validar: corpoDeAtendimento({ versao: true }), corpoAuditoria: corpoOs('atribuir') }],
+    ['POST', ['/api/atendimento/os/:id/agendar'], 'os.despachar', { ...ATD_OS, validar: corpoDeAtendimento({ versao: true }), corpoAuditoria: corpoOs('agendar') }],
+    ['POST', ['/api/atendimento/os/:id/cancelar'], 'os.despachar', { ...ATD_OS, validar: corpoDeAtendimento({ versao: true }), corpoAuditoria: corpoOs('cancelar') }],
+    ['POST', ['/api/atendimento/os/:id/a-caminho'], 'os.executar', { ...ATD_OS, validar: corpoDeAtendimento({ versao: true }), corpoAuditoria: corpoOs('a_caminho') }],
+    ['POST', ['/api/atendimento/os/:id/checkin'], 'os.executar', { ...ATD_OS, validar: corpoDeAtendimento({ versao: true }), corpoAuditoria: corpoOs('checkin') }],
+    ['POST', ['/api/atendimento/os/:id/pendente'], 'os.executar', { ...ATD_OS, validar: corpoDeAtendimento({ versao: true }), corpoAuditoria: corpoOs('pendente') }],
+    ['POST', ['/api/atendimento/os/:id/concluir'], 'os.executar', { ...ATD_OS, validar: corpoDeAtendimento({ versao: true }), corpoAuditoria: corpoOs('concluir') }],
+    ['POST', ['/api/atendimento/os/:id/comentarios'], ['os.executar', 'os.despachar'], { ...ATD_OS, validar: corpoDeAtendimento({ chave: true }), corpoAuditoria: corpoOs('comentario') }],
+    // Aviso manual ao cliente (routes/atendimentoAviso.js): previa do texto e envio.
+    ['GET', ['/api/atendimento/os/:id/aviso'], ['os.despachar', 'os.executar'], { popRede: 'atd_os' }],
+    ['POST', ['/api/atendimento/os/:id/avisar'], ['os.despachar', 'os.executar'], { ...ATD_OS, validar: corpoDeAtendimento({ chave: true }), corpoAuditoria: corpoOs('aviso') }],
 
     // ── logs e sistema ──
     ['GET', ['/api/logs/bot', '/api/logs/correcoes', '/api/logs/stats', '/api/logs/erros', '/api/admin/backup-info'], 'logs.ver'],
