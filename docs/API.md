@@ -1256,6 +1256,45 @@ calculada em cada item. POP restrito: contrato/cliente inexistente, de outro cli
 404 `nao_encontrado`. Migração dos chamados abertos: `node scripts/migrarChamados.js` (simula) / `--gravar`
 **só na virada da E5** (ver o plano).
 
+## Ordens de serviço — atendimento novo (fatia E2, `routes/atendimento.js` e `routes/atendimentoAviso.js`)
+
+Flag `OS_ENABLED` (padrão `false`): desligada, **toda** rota abaixo responde **404** `os_desligada` antes da
+porta de permissão e da auditoria (nada é lido nem gravado; sem credencial continua 401). Ligada, depende
+também do `ATENDIMENTO_V2_ENABLED` (senão 503 `atendimento_desligado`, como as ocorrências).
+A OS **não escreve na rede nem no SGP**; mudar status, concluir ou cancelar nunca dispara job. O único envio
+de WhatsApp é o **aviso manual** (`/avisar`), sempre pelo clique de uma pessoa. Toda escrita avisa o SSE com
+`recurso: 'os'` (e `'ocorrencias'` quando a ocorrência ganha evento: gerar, concluir, cancelar).
+
+| Método | Rota | Permissão | Corpo / query |
+|---|---|---|---|
+| POST | `/api/atendimento/ocorrencias/:id/os` | `os.despachar` | `{ chave, motivo, prioridade?, externa?, descricao?, servico_id?, tecnico_id?, auxiliares?: [até 3], data?, janela?: manha\|tarde\|horario, hora? }` → 201 (200 `repetido`). Ocorrência tem que estar em aberto e com contrato. Com técnico + agenda nasce `agendada`. POP, cliente e endereço saem do contrato, nunca do corpo. Resposta traz `sobreposicao` (aviso, não bloqueia) |
+| GET | `/api/atendimento/os` | `os.ver` | `status` (ou `em_aberto`), `motivo`, `tecnico_id`, `ocorrencia_id`, `contrato_id`, `data` (AAAA-MM-DD), `de`+`ate` (agenda, até 31 dias, ordem por dia), `pop`, `limite` (1–200, padrão 50), `cursor` (= `proximo`) |
+| GET | `/api/atendimento/os/minhas` | `os.executar` | — "Minhas OS do dia": as do usuário (técnico ou auxiliar) agendadas para hoje (BRT) ou atrasadas, a caminho e em execução, na ordem do trabalho. `{ hoje, itens, cortado }` |
+| GET | `/api/atendimento/os/:id` | `os.ver` ou `os.executar` | — OS + `eventos` (até 200). Sem `os.ver`: só OS em que a pessoa está (senão 404) |
+| POST | `/api/atendimento/os/:id/atribuir` | `os.despachar` | `{ versao, tecnico_id \| null, auxiliares? }` — só em `aberta`/`agendada`/`pendente` |
+| POST | `/api/atendimento/os/:id/agendar` | `os.despachar` | `{ versao, data, janela, hora?, tecnico_id?, auxiliares? }` — agenda ou reagenda (`→ agendada`); exige técnico |
+| POST | `/api/atendimento/os/:id/cancelar` | `os.despachar` | `{ versao, motivo }` |
+| POST | `/api/atendimento/os/:id/a-caminho` | `os.executar` | `{ versao }` |
+| POST | `/api/atendimento/os/:id/checkin` | `os.executar` | `{ versao, geo?: { lat, lng, precisao_m? }, motivo_sem_gps? }` — sem `geo` grava `sem_gps: true` |
+| POST | `/api/atendimento/os/:id/pendente` | `os.executar` | `{ versao, motivo: cliente_ausente\|falta_material\|outra_visita\|outro, texto? (obrigatório em outro), geo? }` |
+| POST | `/api/atendimento/os/:id/concluir` | `os.executar` | `{ versao, servico_prestado?, geo? }` → `ocorrencia: { id, os_em_aberto, sugerir_encerrar }` (só sugere; não encerra) |
+| POST | `/api/atendimento/os/:id/comentarios` | `os.executar` ou `os.despachar` | `{ chave, texto }` (em OS fechada vira `nota_interna`) |
+| GET | `/api/atendimento/os/:id/aviso` | `os.despachar` ou `os.executar` | `?modelo=agendada\|a_caminho\|concluida` → `{ texto, telefone, modelos }` (texto pronto para a pessoa editar) |
+| POST | `/api/atendimento/os/:id/avisar` | `os.despachar` ou `os.executar` | `{ chave, modelo, texto }` → 201 (200 `repetido`: a mesma chave não manda duas vezes). Telefone sai da OS/cadastro, nunca do corpo. Falha no envio: 502 (503 sem WhatsApp) `aviso_nao_enviado`, e a mesma chave tenta de novo. Vira evento `aviso` da OS e mensagem na conversa do cliente |
+
+Quem só tem `os.executar` (técnico de campo) mexe e avisa **só nas OS em que está** (técnico ou auxiliar):
+fora delas, 404. `os.despachar` ou acesso total mexe em qualquer OS dos POPs da pessoa. POP restrito: OS de
+outro POP (ou sem POP) = 404 em todas as rotas com `:id`. Equipe (técnico/auxiliares) precisa executar OS e ver
+o POP da OS (409 `equipe_sem_acesso`).
+
+Status: `aberta → agendada → a_caminho → em_execucao → concluida`, com `pendente` (volta por `agendar`) e
+`cancelada` de qualquer não final. Transição proibida = 409 `transicao_invalida`; `versao` velha = 409
+`versao`. Número `OS-AAAA-NNNNNN` (contador próprio, ano em BRT). Linha do tempo: `criada`, `agendada`,
+`reagendada`, `atribuicao`, `a_caminho`, `checkin`, `pendente`, `concluida`, `cancelada`, `comentario`,
+`nota_interna`, `aviso`, `migrada`. GPS só no check-in e no check-out, com 5 casas; a coordenada não vai para
+a auditoria. Migração dos agendamentos futuros: `node scripts/migrarAgendamentos.js` (simula) / `--gravar` na
+virada, junto com a tela de OS do painel; a OS migrada nasce `aberta`, com a agenda e **sem técnico**.
+
 ## Conversas — apagar mensagem
 
 `DELETE /api/conversas/:numero/mensagens/:msgId` — permissão `conversa.apagar_mensagem` (só dono/administrador, não pedível).
