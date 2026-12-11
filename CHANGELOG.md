@@ -5,6 +5,23 @@ Todas as mudanças relevantes deste projeto. Formato baseado em
 
 ## [Não lançado]
 
+## [1.25.0] - 2026-12-10
+
+### Adicionado
+
+- Ações da IA, fatia 2: `gerarOs` (gera OS de uma ocorrência em aberto pelo protocolo, com motivo e, se dita, a agenda com técnico; recusa com `OS_ENABLED` desligada sem criar pendente) e `cobrarAgora` (manda a cobrança individual; o resumo mostra o texto exato que o cliente vai receber; cliente fora da lista ou do ciclo é recusado igual ao botão). Mesmo mecanismo da #20: proposta, SIM/Confirmar e a rota do botão (#25)
+- `POST /api/clientes/:clienteId/cobrar-individual` aceita `texto_hash` (número ou texto mudou desde que foi mostrado = 409 `texto_mudou`) e `chave` (tentativa reservada em `log_cobrancas` antes de enviar; mesma chave = 409 `ja_tentada`), os dois opcionais: o botão segue igual (#25)
+- OS (fatia E3, atrás de `OS_ENABLED`): checklist por motivo (cadastro `checklists` em `/api/atendimento/config`, com semente e editável), e item obrigatório sem resposta trava o concluir com 409 `checklist_incompleto` e a lista do que falta; fotos da OS pelo mesmo armazenamento dos documentos da A5 (JPG/PNG pelos bytes, até 5 MB, URL assinada de 5 min, até 10 por OS; 413/415 sem gravar nada); `servico_prestado` e `recebido_por` no concluir. Rotas `POST /api/atendimento/os/:id/checklist`, `POST` e `GET /api/atendimento/os/:id/fotos`, `POST /api/atendimento/os/:id/fotos/:foto/remover` (despacho). Foto cortada = 400 `arquivo_incompleto`; foto dispensada (armazenamento sem bucket ou com falha real) fica marcada para revisão (#26)
+
+### Alterado
+
+- O texto da cobrança individual passa a ser montado por `services/cobrancaIndividual.js`, compartilhado pela rota e pela IA (#25)
+- **Ligar `OS_ENABLED` só depois das telas da E3 no painel.** O concluir da OS agora exige o checklist do motivo: o pwa v1.24.0 (Minhas OS / ações de execução) chama `concluir` sem checklist e sem fotos, e para os motivos com item obrigatório na semente recebe 409 `checklist_incompleto` (#26)
+
+### Corrigido
+
+- Auditoria do upload de documento (A5): o tamanho do arquivo saía errado porque a limpeza do base64 tirava a letra "s" em vez dos espaços (#26)
+
 ## [1.24.0] - 2026-12-10
 
 ### Adicionado

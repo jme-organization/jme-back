@@ -24,6 +24,8 @@ const jwt = require('jsonwebtoken');
 
 const VALIDADE_S = 60;
 const TIMEOUT_MS = 45_000;   // a baixa da Efi espera a Efi (o painel da 45 s)
+// Cobranca: ate 15 s (numero) + 9 s (digitacao) + 30 s (envio), duas mensagens e 3 s entre elas.
+const TIMEOUT_COBRAR_MS = 120_000;
 
 const enc = encodeURIComponent;
 
@@ -55,6 +57,28 @@ function montarPedido(acao) {
                 chave: `ia-${acao.id}`, contrato_id: p.contrato_id, tipo: p.tipo, descricao: p.descricao,
                 ...(p.origem ? { origem: p.origem } : {}),
             },
+        };
+    }
+    if (acao.tipo === 'gerarOs') {
+        // Mesmo corpo do botao "Gerar OS": `chave` da acao (repetir nunca gera outra OS).
+        return {
+            metodo: 'POST',
+            caminho: `/api/atendimento/ocorrencias/${enc(p.ocorrencia_id)}/os`,
+            corpo: {
+                chave: `ia-${acao.id}`, motivo: p.motivo,
+                ...(p.tecnico_id ? { tecnico_id: p.tecnico_id } : {}),
+                ...(p.data ? { data: p.data, janela: p.janela, ...(p.janela === 'horario' ? { hora: p.hora } : {}) } : {}),
+            },
+        };
+    }
+    if (acao.tipo === 'cobrarAgora') {
+        // Mesmo corpo do botao "Cobrar agora" (offset dele) + o hash do texto mostrado:
+        // se o texto mudou desde o resumo, a rota responde 409 e nada sai.
+        return {
+            metodo: 'POST',
+            caminho: `/api/clientes/${enc(p.cliente_id)}/cobrar-individual`,
+            // `chave` da acao: a rota reserva em log_cobrancas antes de enviar (repetir nunca cobra duas vezes).
+            corpo: { chave: `ia-${acao.id}`, offset: p.offset ?? 0, texto_hash: p.texto_hash },
         };
     }
     throw new Error(`tipo de acao desconhecido: ${acao.tipo}`);
@@ -92,7 +116,7 @@ function criarExecutor({ db, baseUrl, segredo = () => require('../../middleware/
                 method: pedido.metodo,
                 headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
                 body: JSON.stringify(pedido.corpo),
-                signal: AbortSignal.timeout(timeoutMs),
+                signal: AbortSignal.timeout(acao.tipo === 'cobrarAgora' ? Math.max(timeoutMs, TIMEOUT_COBRAR_MS) : timeoutMs),
             });
         } catch (e) {
             return { status: 0, corpo: { ok: false, codigo: 'sem_resposta', erro: e?.name === 'TimeoutError' ? 'tempo esgotado' : 'falha de conexao interna' }, pedido };

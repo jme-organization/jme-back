@@ -67,7 +67,7 @@ const PERMISSOES = {
     // executa (sem os.ver) ve e mexe SO nas OS em que esta (tecnico ou auxiliar).
     'os.ver':                { grupo: 'leitura', pop: true, descricao: 'Ver todas as OS e a agenda (so dos POPs do usuario)' },
     'os.despachar':          { grupo: 'escrita', pop: true, descricao: 'Gerar OS da ocorrencia, atribuir tecnico, agendar, cancelar e avisar o cliente' },
-    'os.executar':           { grupo: 'escrita', pop: true, descricao: 'A caminho, check-in, pendente, concluir e avisar o cliente nas OS em que esta' },
+    'os.executar':           { grupo: 'escrita', pop: true, descricao: 'A caminho, check-in, checklist, fotos, pendente, concluir e avisar o cliente nas OS em que esta' },
     'aviso_rede.editar':     { grupo: 'escrita', descricao: 'Avisar queda de rede para o bot' },
     'rede.derrubar_sessao':  { grupo: 'rede', pop: true, descricao: 'Derrubar sessao PPPoE' },
     // Bloqueio de verdade (plano bloqueio-de-verdade, fatia 1): troca a senha PPPoE

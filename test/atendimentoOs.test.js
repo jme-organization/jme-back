@@ -55,6 +55,8 @@ function banco(extra = {}) {
             ouro: { nome: 'Campo Ouro', papeis: ['tecnico_campo'], pops: ['OURO'], ativo: true },
             off: { nome: 'Saiu', papeis: ['tecnico_campo'], pops: ['*'], ativo: false },
         },
+        // Fatia E3: checklist vazio em todo motivo (o checklist tem teste proprio em atendimentoOsChecklist).
+        atd_config: { checklists: { valores: Object.fromEntries(CFG.MOTIVOS_CHECKLIST.map((m) => [m, []])), versao: 1 } },
         ...extra,
     });
 }

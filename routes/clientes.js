@@ -1,7 +1,7 @@
 // routes/clientes.js
 const { getCicloAtual, calcularStatusCliente, foraDoCiclo, estaCancelado } = require('../services/statusService');
-const { gerarMensagemPorOffset } = require('../services/mensagemService');
-const { tituloParaCobranca, liquidarNoSgp } = require('../services/sgpSyncService');
+const { liquidarNoSgp } = require('../services/sgpSyncService');
+const { montarCobrancaIndividual } = require('../services/cobrancaIndividual');
 const { enviarMensagemSegura } = require('../services/whatsappService');
 const { camposTelefone, camposTelefoneDoDoc } = require('../database/camposTelefone');
 const { docClienteCobranca } = require('../database/clienteCobranca');
@@ -742,29 +742,42 @@ module.exports = function setupClientesRoutes(app, ctx) {
             const clienteDoc = await firebaseDb.collection('clientes').doc(clienteId).get();
             if (!clienteDoc.exists) return res.status(404).json({ erro: 'Cliente não encontrado' });
             const cliente = { id: clienteDoc.id, ...clienteDoc.data() };
-            // Cancelado/bloqueado nunca e cobrado, nem pelo botao individual.
-            if (foraDoCiclo(cliente)) return res.status(409).json({ erro: `Cliente ${cliente.status}: fora do ciclo de cobrança`, codigo: 'fora_do_ciclo' });
-
-            const tel = Array.isArray(cliente.telefones) ? cliente.telefones[0] : cliente.telefone;
-            if (!tel) return res.status(400).json({ erro: 'Cliente sem telefone' });
-            let telLimpo = tel.replace(/\D/g, '');
-            if (!telLimpo.startsWith('55')) telLimpo = '55' + telLimpo;
-
-            const config = cliente.config_cobranca;
-            const diaVenc = config?.dia_vencimento_customizado || parseInt(cliente.dia_vencimento) || 10;
+            // Texto montado pela MESMA funcao que a acao `cobrarAgora` da IA usa
+            // para mostrar no resumo (issue #25). Fora do ciclo = 409, sem telefone = 400.
             const offset = req.body?.offset ?? 0;
-            const isUltimo = config?.offsets?.length ? offset === Math.max(...config.offsets.filter(o => o >= 0)) : false;
-            const valor = cliente.plano?.valor || 79.90;
-            const dataVenc = `dia ${diaVenc}`;
+            const m = await montarCobrancaIndividual(firebaseDb, cliente, offset);
+            if (m.erro) return res.status(m.erro.status).json(m.erro.corpo);
+            const { telLimpo, diaVenc, mensagemCompleta, segundaMensagem, temTitulo, tituloSgp } = m;
+            // Opcional (a IA manda; o painel nao): o texto mudou desde que a pessoa viu? Nada sai.
+            if (req.body?.texto_hash !== undefined && req.body.texto_hash !== m.textoHash) {
+                return res.status(409).json({ erro: 'O texto da cobrança mudou desde que foi mostrado (título do SGP atualizou). Nada foi enviado: peça de novo.', codigo: 'texto_mudou' });
+            }
 
-            // Mesmo caminho da cobranca automatica: titulo real vem do cache do
-            // sync do SGP, e o codigo PIX vai numa segunda mensagem.
-            const tituloSgp = await tituloParaCobranca(firebaseDb, clienteId);
-            const { mensagemCompleta, segundaMensagem, temTitulo } =
-                gerarMensagemPorOffset(cliente.nome, offset, isUltimo, valor, dataVenc, tituloSgp);
+            // Opcional (a IA manda `chave`; o botao nao): a tentativa e reservada em
+            // log_cobrancas ANTES de enviar, numa transacao. Mesma chave de novo = 409,
+            // nada sai (resposta perdida + repeticao nunca vira cobranca dupla).
+            let reserva = null;
+            if (req.body?.chave !== undefined) {
+                const chave = req.body.chave;
+                if (typeof chave !== 'string' || !/^[A-Za-z0-9_.:-]{8,100}$/.test(chave)) return res.status(400).json({ erro: 'chave invalida', codigo: 'chave_invalida' });
+                reserva = firebaseDb.collection('log_cobrancas').doc(`individual-${chave}`);
+                const nova = await firebaseDb.runTransaction(async (tx) => {
+                    if ((await tx.get(reserva)).exists) return false;
+                    tx.set(reserva, {
+                        chave, cliente_id: clienteId, numero: telLimpo, nome: cliente.nome, data_vencimento: String(diaVenc),
+                        data_envio: new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString().split('T')[0],
+                        tipo: 'individual', origem: 'ia', status: 'enviando', criado_em: new Date().toISOString(),
+                    });
+                    return true;
+                });
+                if (!nova) return res.status(409).json({ erro: 'Esta cobrança já foi tentada (mesma chave): nada foi enviado de novo. Confira no histórico de cobranças.', codigo: 'ja_tentada' });
+            }
 
             const resultado = await enviarMensagemSegura(ctx.client, telLimpo, mensagemCompleta);
-            if (!resultado.sucesso) return res.status(502).json({ erro: resultado.erro || 'Falha ao enviar mensagem' });
+            if (!resultado.sucesso) {
+                if (reserva) await reserva.update({ status: 'falha', erro: String(resultado.erro || '').slice(0, 200) }).catch(e => console.error('⚠️ Erro ao fechar log_cobrancas (individual):', e.message));
+                return res.status(502).json({ erro: resultado.erro || 'Falha ao enviar mensagem' });
+            }
 
 
             let chavesEnviadas = false;
@@ -773,12 +786,14 @@ module.exports = function setupClientesRoutes(app, ctx) {
                 chavesEnviadas = Boolean((await enviarMensagemSegura(ctx.client, telLimpo, segundaMensagem)).sucesso);
             }
 
-            await firebaseDb.collection('log_cobrancas').add({
+            const registro = {
                 numero: resultado.numero, nome: cliente.nome, data_vencimento: String(diaVenc),
                 data_envio: new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString().split('T')[0],
-                tipo: 'individual', origem: 'manual', mensagem: mensagemCompleta, enviado_em: new Date().toISOString(), status: 'enviado',
+                tipo: 'individual', origem: reserva ? 'ia' : 'manual', mensagem: mensagemCompleta, enviado_em: new Date().toISOString(), status: 'enviado',
                 com_titulo_sgp: Boolean(temTitulo), sgp_titulo_id: tituloSgp?.maisAntigo?.id || null, chaves_pix_enviadas: chavesEnviadas,
-            }).catch(e => console.error('⚠️ Erro ao gravar log_cobrancas (individual):', e.message));
+            };
+            await (reserva ? reserva.update(registro) : firebaseDb.collection('log_cobrancas').add(registro))
+                .catch(e => console.error('⚠️ Erro ao gravar log_cobrancas (individual):', e.message));
 
             res.json({ ok: true, comTituloSgp: Boolean(temTitulo), chavesEnviadas });
         } catch (e) { falhou(res, e, 'clientes'); }
