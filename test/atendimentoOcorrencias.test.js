@@ -403,7 +403,7 @@ describe('cadastros do atendimento', () => {
         assert.deepStrictEqual(c.setores.map((x) => x.id), ['suporte', 'comercial', 'financeiro', 'infra']);
         assert.strictEqual(c.tipos.length, 10);
         assert.strictEqual(c.classificacoes.length, 11);
-        assert.deepStrictEqual(c.versoes, { setores: 0, tipos: 0, classificacoes: 0, origens: 0, sla: 0 });
+        assert.deepStrictEqual(c.versoes, { setores: 0, tipos: 0, classificacoes: 0, origens: 0, sla: 0, checklists: 0 });
     });
 
     test('editar: versao, item nunca some (ativo:false), SLA valida; prazo novo vale para a proxima', async () => {
