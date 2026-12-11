@@ -5,6 +5,10 @@ Todas as mudanças relevantes deste projeto. Formato baseado em
 
 ## [Não lançado]
 
+### Adicionado
+
+- Assistente de IA (painel e WhatsApp) propõe baixa (mês atual ou anterior, valor do contrato), promessa e abertura de ocorrência; só executa depois do SIM ou do botão Confirmar, pela mesma rota do botão (permissão, limite, auditoria com `origem: 'ia'`, SGP e SSE). Flag `IA_ACOES_ENABLED` desligada por padrão; permissão nova `ia.agir`; rotas `POST /api/ia/acoes/:id/confirmar` e `/cancelar`; `acao_pendente` na resposta do chat (#20)
+
 ## [1.23.0] - 2026-12-10
 
 ### Adicionado

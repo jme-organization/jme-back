@@ -68,8 +68,12 @@ function criarAgente({ client, ferramentas, custo, modelo = MODELO, maxPassos = 
      * Responde uma pergunta. Nunca lanca: erro vira texto amigavel + `erro` no retorno.
      * `contexto.acesso`: o acesso de quem pergunta, repassado as ferramentas (escopo de POP).
      * Devolve { texto, ferramentas: [{nome, entrada}], usage, usd, passos, erro? }.
+     * `acoes` (issue #20, so com IA_ACOES_ENABLED e quem pode agir): { definicoes,
+     * executar(nome, entrada), prompt } — ferramentas de PROPOSTA somadas as de
+     * leitura so neste pedido, e um trecho a mais no prompt. Sem `acoes`, o pedido
+     * a API e identico ao de antes.
      */
-    async function responder({ texto, historico = [], contexto = {} }) {
+    async function responder({ texto, historico = [], contexto = {}, acoes = null }) {
         const usadas = [];
         const usage = {};
         let usd = 0;
@@ -80,13 +84,16 @@ function criarAgente({ client, ferramentas, custo, modelo = MODELO, maxPassos = 
             if (!(await custo.liberada())) return fim(MSG_TETO, { bloqueada: true });
 
             const mensagens = [...historico, { role: 'user', content: texto }];
+            const nomesAcoes = new Set((acoes?.definicoes || []).map((d) => d.name));
+            const tools = acoes ? [...ferramentas.definicoes, ...acoes.definicoes] : ferramentas.definicoes;
+            const prompt = acoes?.prompt ? `${system}\n\n${acoes.prompt}` : system;
 
             for (;;) {
                 const resp = await client.messages.create({
                     model: modelo,
                     max_tokens: maxTokens,
-                    system,
-                    tools: ferramentas.definicoes,
+                    system: prompt,
+                    tools,
                     messages: mensagens,
                 });
                 somarUsage(usage, resp.usage);
@@ -110,7 +117,10 @@ function criarAgente({ client, ferramentas, custo, modelo = MODELO, maxPassos = 
                 for (const bloco of resp.content.filter((b) => b.type === 'tool_use')) {
                     usadas.push({ nome: bloco.name, entrada: bloco.input });
                     try {
-                        resultados.push({ type: 'tool_result', tool_use_id: bloco.id, content: await ferramentas.executar(bloco.name, bloco.input, contexto) });
+                        const saida = nomesAcoes.has(bloco.name)
+                            ? await acoes.executar(bloco.name, bloco.input)
+                            : await ferramentas.executar(bloco.name, bloco.input, contexto);
+                        resultados.push({ type: 'tool_result', tool_use_id: bloco.id, content: saida });
                     } catch (e) {
                         resultados.push({ type: 'tool_result', tool_use_id: bloco.id, is_error: true, content: `Falha na ferramenta: ${e?.message || 'erro'}` });
                     }

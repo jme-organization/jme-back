@@ -532,6 +532,9 @@ function base(req) {
         motivo_acao: req.motivoAcao ?? (typeof req.body?.motivo === 'string' && req.body.motivo.trim() ? req.body.motivo.trim().slice(0, 200) : null),
         emergencia: Boolean(ator.emergencia),
         legado: Boolean(ator.legado),
+        // Acao da IA confirmada pela pessoa (issue #20): o token interno traz o id
+        // da acao (assinado; nunca de cabecalho, que qualquer um manda).
+        ...(typeof req.usuario?.ia_acao === 'string' ? { origem: 'ia', ia_acao_id: req.usuario.ia_acao } : {}),
     };
 }
 
