@@ -902,11 +902,51 @@ function criarOs({ db, sse = null, agora = () => Date.now(), popPorId = null } =
         return { ok: true, itens, proximo };
     }
 
-    return { gerar, atribuir, agendar, aCaminho, checkin, concluir, pendente, cancelar, comentar, previaAviso, registrarAviso, ver, minhas, listar, sobreposicao };
+    /**
+     * Quem pode ser escalado (issue #17): usuarios ativos que EXECUTAM OS, na mesma
+     * regra do conferirEquipe (os.executar ou acesso total + ve o POP). So id, nome
+     * e papel saem: nunca telefone, e-mail, hash nem permissoes. `popAlvo` = POP ja
+     * resolvido (objeto) ou null; sem ele, vale quem ve ALGUM dos `popsDoPedido`
+     * (os POPs do acesso de quem pede; null = todos os conhecidos).
+     */
+    async function tecnicos({ popAlvo = null, popsDoPedido = [], acessoDe = null, popPermitidoPara = null } = {}) {
+        if (!acessoDe) return { ok: true, tecnicos: [] };
+        const lista = await usuariosDespacho(db);
+        const saida = [];
+        for (const u of lista) {
+            if (u.ativo === false) continue;
+            const acesso = acessoDe(u);
+            if (!acesso || !(acesso.acessoTotal || acesso.permissoes.has('os.executar'))) continue;
+            const ve = (pop) => acesso.pops === null || Boolean(popPermitidoPara && popPermitidoPara(acesso, pop));
+            const passa = popAlvo ? ve(popAlvo) : (acesso.pops === null || popsDoPedido.some(ve));
+            if (!passa) continue;
+            const papel = (acesso.papeis || [])[0] ?? null;
+            saida.push({ id: u.id, nome: u.nome || u.login || u.id, papel });
+        }
+        saida.sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+        return { ok: true, tecnicos: saida };
+    }
+
+    return { gerar, atribuir, agendar, aCaminho, checkin, concluir, pendente, cancelar, comentar, previaAviso, registrarAviso, ver, minhas, listar, sobreposicao, tecnicos };
 }
 
+// Leitura limitada (200, ordem por login) com cache de 60s por banco: o despacho
+// abre a lista a cada OS e a equipe muda pouco. Tem que cair junto com o cadastro.
+const USUARIOS_MAX = 200;
+const USUARIOS_CACHE_MS = 60 * 1000;
+const cacheUsuarios = new WeakMap();
+async function usuariosDespacho(db) {
+    const guardado = cacheUsuarios.get(db);
+    if (guardado && guardado.ate > Date.now()) return guardado.lista;
+    const snap = await db.collection('usuarios').orderBy('login').limit(USUARIOS_MAX).get();
+    const lista = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    cacheUsuarios.set(db, { lista, ate: Date.now() + USUARIOS_CACHE_MS });
+    return lista;
+}
+const limparCacheTecnicos = (db) => { if (db) cacheUsuarios.delete(db); };
+
 module.exports = {
-    criarOs, corpoParaAuditoria, ErroOs, ligado, ehRotaDeOs, textoDoModelo,
+    criarOs, limparCacheTecnicos, corpoParaAuditoria, ErroOs, ligado, ehRotaDeOs, textoDoModelo,
     COLECAO, SUB_EVENTOS, MOTIVOS, STATUS, FINAIS, TRANSICOES, JANELAS, MOTIVOS_PENDENCIA, FILTRO_DE_CONSULTA, MODELOS_AVISO,
     CONTADOR_PREFIXO, AVISOS_POR_HORA, ENVIANDO_MAX_MS, MODELO_DO_STATUS, hojeBrt, faixaDe, numeroDe,
 };
