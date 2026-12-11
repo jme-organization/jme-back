@@ -1145,6 +1145,20 @@ Não é rota HTTP: é um assistente dentro do WhatsApp (`services/iaWhatsapp/`).
 - **O que faz (só leitura):** `consultarCliente`, `statusConexao` (RADIUS), `statusOnu` (OLT; cabo avisa que é cabo),
   `diagnosticoQueda` (OLT), `resumoCliente`. Pagamento/boleto vem do SGP **ao vivo**; cadastro vem da cópia (`sgp_clientes`).
   Cliente ambíguo: a IA lista e pergunta. Para a ONU ao vivo é preciso `OLT_ENABLED=true`; sem ela, cai na cópia (`sgp_onus`).
+- **O que o painel mostra (só leitura, issue #13):** cada ferramenta chama o mesmo serviço da rota do painel e aplica o
+  mesmo escopo de POP de quem pergunta (no WhatsApp, só `ADMIN_PHONE` = acesso total):
+
+  | Ferramenta | Serviço / rota reusada | Escopo |
+  |---|---|---|
+  | `onusSemAutorizacao` | `fttxService.listarNaoAutorizadas` (`POST /api/fttx/nao-autorizadas`), ~13 s na OLT, 1 ida por minuto | `filtrarPorPop` pela PON |
+  | `foraAgora` / `quedasDoDia` | `gestao/rede.listarQuedas` (`GET /api/gestao/rede/quedas`, `abertas=1` ou `dia`) | `popParaLista` |
+  | `clientesPorSituacao` | `vencidos`/`inadimplentes`/`bloqueados`/`promessa`: `clientes.status` (lista do painel, como o dashboard); `suspensos`: `gestao/clientes.listarClientes` + `contagemClientes` | POP da lista do painel / `popParaLista` |
+  | `promessasPagamento` | `promessas` pendentes (consulta de `GET /api/promessas`) + `promessaService.normalizarDataPromessa` | POP da lista do painel |
+  | `ocorrenciasAbertas` / `ordensServicoAbertas` | `atendimento/ocorrencias.listar` e `atendimento/os.listar` (`em_aberto`); desligadas (`ATENDIMENTO_V2_ENABLED`/`OS_ENABLED`) = a ferramenta avisa | `popIds` do acesso |
+  | `numerosDoPainel` | `gestao/metricas.metricasPainel` + `recortarMetricas` (`GET /api/gestao/metricas`) | mesmo recorte de POP e dinheiro |
+
+  Resposta compacta: total + primeira página (20, `proximo_cursor` para a próxima), só os campos que o modelo usa; nunca CPF,
+  senha nem telefone. Cada resultado fica de 1 a 5 min em memória por (ferramenta, escopo, filtro), para não reler o Firestore.
 - **Variáveis (`.env`, nunca no repo):** `IA_WHATSAPP_ENABLED`, `ANTHROPIC_API_KEY`, `IA_TETO_USD` (padrão 90). Modelo: `claude-sonnet-5-5`.
 - **Teto de custo:** gasto acumulado em `config/ia_custo` (`gasto_usd`, `teto_usd`, `desligada`). Ao chegar no teto a IA desliga e o
   `alertaService` avisa. Para religar: zerar `gasto_usd` e pôr `desligada: false` nesse documento.
@@ -1346,6 +1360,9 @@ canal painel. **Não escreve nada** além de `ia_logs` e `ia_uso_painel`. Nasce 
   navegador desconecta, o pedido que ainda espera na fila é descartado sem chamar a API.
 - O chat não invalida o cache de leitura do painel (não escreve nada que as telas mostram).
 - As ferramentas de leitura são uma instância só, compartilhada com o WhatsApp (um cache do índice).
+- O `req.acesso` de quem pergunta vai até as ferramentas do painel (`foraAgora`, `onusSemAutorizacao` etc., ver a seção
+  da IA no WhatsApp): elas aplicam o escopo de POP da rota que reusam. Sem acesso no contexto, não enxergam nada. A rota
+  segue barrando POP restrito porque as ferramentas de cliente (`consultarCliente` e cia.) leem todos os POPs.
 - Erros do chat: 400 `requisicao_invalida` (texto vazio/longo); 503 `ia_desligada` com `motivo` e
   `erro` legível (flag `IA_PAINEL_ENABLED` ≠ `true`, sem `ANTHROPIC_API_KEY`, ou teto global atingido);
   429 `ia_teto_usuario` (passou do teto da pessoa no dia, `IA_PAINEL_TETO_USUARIO_DIA_USD`, padrão US$ 3);
