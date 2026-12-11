@@ -22,9 +22,16 @@ function offsetPadrao(cliente) {
     return ord.length ? ord[ord.length - 1] : 0;
 }
 
-/** Hash das mensagens que vao sair (a segunda, se houver, entra junto). */
-const hashTexto = (mensagemCompleta, segundaMensagem) => crypto.createHash('sha256')
-    .update(`${mensagemCompleta}\u0000${segundaMensagem || ''}`).digest('hex');
+/** Hash do destino + das mensagens que vao sair (a segunda, se houver, entra junto). */
+const hashTexto = (telLimpo, mensagemCompleta, segundaMensagem) => crypto.createHash('sha256')
+    .update(`${telLimpo}\u0000${mensagemCompleta}\u0000${segundaMensagem || ''}`).digest('hex');
+
+/** '5581999990101' -> '(81) 9····-0101' (o resumo mostra o destino sem expor o numero inteiro). */
+function telMascarado(telLimpo) {
+    const d = String(telLimpo || '').replace(/\D/g, '').replace(/^55(?=\d{10,11}$)/, '');
+    if (d.length < 10) return '····';
+    return `(${d.slice(0, 2)}) ${d.slice(2, 3)}····-${d.slice(-4)}`;
+}
 
 /**
  * @param {object} db  Firestore
@@ -56,8 +63,8 @@ async function montarCobrancaIndividual(db, cliente, offset = 0) {
         gerarMensagemPorOffset(cliente.nome, offset, isUltimo, valor, dataVenc, tituloSgp);
     return {
         telLimpo, diaVenc, mensagemCompleta, segundaMensagem: segundaMensagem || null, temTitulo, tituloSgp,
-        textoHash: hashTexto(mensagemCompleta, segundaMensagem),
+        textoHash: hashTexto(telLimpo, mensagemCompleta, segundaMensagem),
     };
 }
 
-module.exports = { montarCobrancaIndividual, offsetPadrao, hashTexto };
+module.exports = { montarCobrancaIndividual, offsetPadrao, hashTexto, telMascarado };

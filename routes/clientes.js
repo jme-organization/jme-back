@@ -753,8 +753,31 @@ module.exports = function setupClientesRoutes(app, ctx) {
                 return res.status(409).json({ erro: 'O texto da cobrança mudou desde que foi mostrado (título do SGP atualizou). Nada foi enviado: peça de novo.', codigo: 'texto_mudou' });
             }
 
+            // Opcional (a IA manda `chave`; o botao nao): a tentativa e reservada em
+            // log_cobrancas ANTES de enviar, numa transacao. Mesma chave de novo = 409,
+            // nada sai (resposta perdida + repeticao nunca vira cobranca dupla).
+            let reserva = null;
+            if (req.body?.chave !== undefined) {
+                const chave = req.body.chave;
+                if (typeof chave !== 'string' || !/^[A-Za-z0-9_.:-]{8,100}$/.test(chave)) return res.status(400).json({ erro: 'chave invalida', codigo: 'chave_invalida' });
+                reserva = firebaseDb.collection('log_cobrancas').doc(`individual-${chave}`);
+                const nova = await firebaseDb.runTransaction(async (tx) => {
+                    if ((await tx.get(reserva)).exists) return false;
+                    tx.set(reserva, {
+                        chave, cliente_id: clienteId, numero: telLimpo, nome: cliente.nome, data_vencimento: String(diaVenc),
+                        data_envio: new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString().split('T')[0],
+                        tipo: 'individual', origem: 'ia', status: 'enviando', criado_em: new Date().toISOString(),
+                    });
+                    return true;
+                });
+                if (!nova) return res.status(409).json({ erro: 'Esta cobrança já foi tentada (mesma chave): nada foi enviado de novo. Confira no histórico de cobranças.', codigo: 'ja_tentada' });
+            }
+
             const resultado = await enviarMensagemSegura(ctx.client, telLimpo, mensagemCompleta);
-            if (!resultado.sucesso) return res.status(502).json({ erro: resultado.erro || 'Falha ao enviar mensagem' });
+            if (!resultado.sucesso) {
+                if (reserva) await reserva.update({ status: 'falha', erro: String(resultado.erro || '').slice(0, 200) }).catch(e => console.error('⚠️ Erro ao fechar log_cobrancas (individual):', e.message));
+                return res.status(502).json({ erro: resultado.erro || 'Falha ao enviar mensagem' });
+            }
 
 
             let chavesEnviadas = false;
@@ -763,12 +786,14 @@ module.exports = function setupClientesRoutes(app, ctx) {
                 chavesEnviadas = Boolean((await enviarMensagemSegura(ctx.client, telLimpo, segundaMensagem)).sucesso);
             }
 
-            await firebaseDb.collection('log_cobrancas').add({
+            const registro = {
                 numero: resultado.numero, nome: cliente.nome, data_vencimento: String(diaVenc),
                 data_envio: new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString().split('T')[0],
-                tipo: 'individual', origem: 'manual', mensagem: mensagemCompleta, enviado_em: new Date().toISOString(), status: 'enviado',
+                tipo: 'individual', origem: reserva ? 'ia' : 'manual', mensagem: mensagemCompleta, enviado_em: new Date().toISOString(), status: 'enviado',
                 com_titulo_sgp: Boolean(temTitulo), sgp_titulo_id: tituloSgp?.maisAntigo?.id || null, chaves_pix_enviadas: chavesEnviadas,
-            }).catch(e => console.error('⚠️ Erro ao gravar log_cobrancas (individual):', e.message));
+            };
+            await (reserva ? reserva.update(registro) : firebaseDb.collection('log_cobrancas').add(registro))
+                .catch(e => console.error('⚠️ Erro ao gravar log_cobrancas (individual):', e.message));
 
             res.json({ ok: true, comTituloSgp: Boolean(temTitulo), chavesEnviadas });
         } catch (e) { falhou(res, e, 'clientes'); }
