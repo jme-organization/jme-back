@@ -187,6 +187,16 @@ describe('A5 — documentos do cliente', () => {
         assert.strictEqual(a.documento.tipo, 'rg');
         assert.strictEqual(a.documento.tamanho_bytes, 12);
     });
+
+    test('auditoria do upload: tamanho conta so o base64 (quebra de linha sai, a letra "s" nao)', () => {
+        const buf = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), Buffer.from(Array.from({ length: 256 }, (_, i) => i))]);
+        const b64 = buf.toString('base64');
+        assert.ok(/s/.test(b64), 'o base64 do teste tem a letra s');
+        const quebrado = b64.replace(/(.{4})/g, '$1\n');
+        for (const v of [b64, quebrado, `data:image/jpeg;base64,${quebrado}`]) {
+            assert.strictEqual(corpoParaAuditoria({ chave: 'doc-0000013', tipo: 'foto', conteudo_base64: v }).documento.tamanho_bytes, buf.length);
+        }
+    });
 });
 
 describe('A5 — lista negra e o wizard da A2', () => {

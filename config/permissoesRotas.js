@@ -322,6 +322,13 @@ const ATD_OCORRENCIA = { popRede: 'atd_ocorrencia', alvo: (p) => ({ ocorrencia: 
 // so executa e conferido no handler (so as OS em que esta).
 const corpoOs = (acao) => (req) => require('../services/atendimento/os').corpoParaAuditoria(acao, req.body || {});
 const ATD_OS = { popRede: 'atd_os', alvo: (p) => ({ os_id: p.id ?? null }), chaveAlvo: ['os_id'] };
+// Foto da OS (E3): mesmo formato de porta do documento da A5 (chave + arquivo).
+function corpoDeFotoOs(req) {
+    const base = corpoDeAtendimento({ chave: true })(req);
+    if (base) return base;
+    if (typeof req.body.conteudo_base64 !== 'string' || !req.body.conteudo_base64) return 'conteudo_base64 (a foto) e obrigatorio';
+    return null;
+}
 
 // Chat da IA: a pergunta inteira ja vai para ia_logs; na auditoria fica so o comeco.
 const corpoIaChat = (req) => ({ texto: typeof req.body?.texto === 'string' ? req.body.texto.slice(0, 200) : null });
@@ -564,6 +571,16 @@ const TABELA = [
     ['POST', ['/api/atendimento/os/:id/checkin'], 'os.executar', { ...ATD_OS, validar: corpoDeAtendimento({ versao: true }), corpoAuditoria: corpoOs('checkin') }],
     ['POST', ['/api/atendimento/os/:id/pendente'], 'os.executar', { ...ATD_OS, validar: corpoDeAtendimento({ versao: true }), corpoAuditoria: corpoOs('pendente') }],
     ['POST', ['/api/atendimento/os/:id/concluir'], 'os.executar', { ...ATD_OS, validar: corpoDeAtendimento({ versao: true }), corpoAuditoria: corpoOs('concluir') }],
+    // Fatia E3: checklist e fotos, so quem executa (e no handler: so as OS em que esta).
+    // A foto nunca vai inteira para a auditoria: so o metadado (corpoOs('foto')).
+    ['POST', ['/api/atendimento/os/:id/checklist'], 'os.executar', { ...ATD_OS, validar: corpoDeAtendimento({ versao: true }), corpoAuditoria: corpoOs('checklist') }],
+    ['POST', ['/api/atendimento/os/:id/fotos'], 'os.executar', { ...ATD_OS, validar: corpoDeFotoOs, corpoAuditoria: corpoOs('foto') }],
+    ['GET', ['/api/atendimento/os/:id/fotos'], ['os.ver', 'os.executar', 'os.despachar'], { popRede: 'atd_os' }],
+    // Remover foto (errada): so quem despacha; soft delete, com o metadado antes/depois.
+    ['POST', ['/api/atendimento/os/:id/fotos/:foto/remover'], 'os.despachar', {
+        ...ATD_OS, validar: corpoDeAtendimento(), corpoAuditoria: corpoOs('foto_remover'),
+        capturar: (p) => (p.foto ? [['atd_os', p.id, 'anexos', p.foto]] : []),
+    }],
     ['POST', ['/api/atendimento/os/:id/comentarios'], ['os.executar', 'os.despachar'], { ...ATD_OS, validar: corpoDeAtendimento({ chave: true }), corpoAuditoria: corpoOs('comentario') }],
     // Aviso manual ao cliente (routes/atendimentoAviso.js): previa do texto e envio.
     ['GET', ['/api/atendimento/os/:id/aviso'], ['os.despachar', 'os.executar'], { popRede: 'atd_os' }],

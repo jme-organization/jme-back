@@ -12,7 +12,8 @@ const ticketSse = require('../services/ticketSse');
 // /api/auth/login PRECISA ser publica: e a rota que entrega o token.
 const PUBLIC_PATHS = ['/api/status', '/api/status-stream', '/api/health', '/api/auth/login'];
 // Mesmo casamento do Express (barra final opcional, maiuscula indiferente).
-const ROTA_UPLOAD = /^\/api\/cadastro\/clientes\/[^/]+\/documentos\/?$/i;
+// Upload em base64 (documento da A5, foto da OS na E3): teto de corpo proprio.
+const ROTA_UPLOAD = /^\/api\/(cadastro\/clientes\/[^/]+\/documentos|atendimento\/os\/[^/]+\/fotos)\/?$/i;
 
 function configurarHttp(app, opcoes = {}) {
     // Em producao o Express fica atras do Caddy, entao o IP do socket e sempre o do

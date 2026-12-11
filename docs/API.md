@@ -1290,8 +1290,8 @@ Nada aqui manda WhatsApp, escreve na rede ou no SGP. Toda escrita avisa o SSE co
 
 | Método | Rota | Permissão | Corpo / query |
 |---|---|---|---|
-| GET | `/api/atendimento/config` | `ocorrencia.ver` ou `ocorrencia.abrir` | — devolve `setores`, `tipos`, `classificacoes`, `origens`, `sla` (horas), `prioridades`, `versoes` |
-| PUT | `/api/atendimento/config/:tipo` | `atendimento.configurar` (só acesso total) | `{ versao, itens:[{id,nome,ativo}] }` ou, para `sla`, `{ versao, valores:{critica,alta,normal,baixa} }`. Item não some: `ativo:false` (409 `item_removido`) |
+| GET | `/api/atendimento/config` | `ocorrencia.ver` ou `ocorrencia.abrir` | — devolve `setores`, `tipos`, `classificacoes`, `origens`, `sla` (horas), `checklists` (por motivo de OS, fatia E3), `prioridades`, `versoes` |
+| PUT | `/api/atendimento/config/:tipo` | `atendimento.configurar` (só acesso total) | `{ versao, itens:[{id,nome,ativo}] }` ou, para `sla`, `{ versao, valores:{critica,alta,normal,baixa} }`, ou, para `checklists`, `{ versao, valores:{ <motivo>: [{ id, nome, tipo: marcar\|texto\|numero\|opcao\|foto, obrigatorio, ativo, opcoes?:[{id,nome}] (só em opcao, 2 a 20) }] } }` (até 30 itens por motivo; motivo que não veio fica como estava). Item não some: `ativo:false` (409 `item_removido`) |
 | GET | `/api/atendimento/ocorrencias` | `ocorrencia.ver` | `status` (ou `em_aberto`), `setor`, `prioridade`, `pop` (id, nome completo ou nome curto — ver **Nome do POP**), `responsavel_id`, `cliente_id`, `contrato_id`, `atrasadas=1`, `limite` (1–200, padrão 50), `cursor` (= `proximo` da página anterior). POP restrito vê só os POPs dele |
 | POST | `/api/atendimento/ocorrencias` | `ocorrencia.abrir` | `{ chave, tipo, descricao, contrato_id? , cliente_id?, contato?:{nome,telefone}, origem?, setor?, prioridade?, classificacoes?, obs_interna?, conversa_numero? }` → 201 (200 `repetido` com a mesma chave). POP sai do contrato, nunca do corpo |
 | GET | `/api/atendimento/ocorrencias/:id` | `ocorrencia.ver` | — ocorrência + `eventos` (linha do tempo, até 200) |
@@ -1322,14 +1322,18 @@ de WhatsApp é o **aviso manual** (`/avisar`), sempre pelo clique de uma pessoa.
 | GET | `/api/atendimento/os` | `os.ver` | `status` (ou `em_aberto`), `motivo`, `tecnico_id`, `ocorrencia_id`, `contrato_id`, `data` (AAAA-MM-DD), `de`+`ate` (agenda, até 31 dias, ordem por dia), `pop`, `limite` (1–200, padrão 50), `cursor` (= `proximo`). Acesso com mais de 30 POPs sem `?pop=` = 400 `pops_demais` |
 | GET | `/api/atendimento/os/minhas` | `os.executar` | — "Minhas OS do dia": as do usuário (técnico ou auxiliar) agendadas para hoje (BRT) ou atrasadas, a caminho e em execução, na ordem do trabalho. `{ hoje, itens, cortado }` |
 | GET | `/api/atendimento/os/tecnicos` | `os.despachar` | `?pop=` (nome ou id; sem ele, quem vê algum POP do seu acesso). → `{ ok, tecnicos: [{ id, nome, papel }] }`: usuários ativos com `os.executar` (ou acesso total) que veem o POP — mesma regra do `409 equipe_sem_acesso`. Nunca telefone, e-mail, senha nem permissões. POP desconhecido 400, fora do seu acesso 403. Leitura limitada (200 usuários), cache de 60 s. Sem `OS_ENABLED`, 404 `os_desligada`. |
-| GET | `/api/atendimento/os/:id` | `os.ver` ou `os.executar` | — OS + `eventos` (até 200). Sem `os.ver`: só OS em que a pessoa está (senão 404) |
+| GET | `/api/atendimento/os/:id` | `os.ver` ou `os.executar` | — OS + `eventos` (até 200) + `checklist: { itens (ativos do motivo), faltando: [{id,nome,tipo}], limite_fotos }`. Sem `os.ver`: só OS em que a pessoa está (senão 404) |
 | POST | `/api/atendimento/os/:id/atribuir` | `os.despachar` | `{ versao, tecnico_id \| null, auxiliares? }` — só em `aberta`/`agendada`/`pendente` |
 | POST | `/api/atendimento/os/:id/agendar` | `os.despachar` | `{ versao, data, janela, hora?, tecnico_id?, auxiliares? }` — agenda ou reagenda (`→ agendada`); exige técnico |
 | POST | `/api/atendimento/os/:id/cancelar` | `os.despachar` | `{ versao, motivo }` |
 | POST | `/api/atendimento/os/:id/a-caminho` | `os.executar` | `{ versao }` — não confere o dia da agenda (ver abaixo) |
 | POST | `/api/atendimento/os/:id/checkin` | `os.executar` | `{ versao, geo?: { lat, lng, precisao_m? }, motivo_sem_gps? }` — sem `geo` grava `sem_gps: true`; não confere o dia da agenda |
 | POST | `/api/atendimento/os/:id/pendente` | `os.executar` | `{ versao, motivo: cliente_ausente\|falta_material\|outra_visita\|outro, texto? (obrigatório em outro), geo? }` |
-| POST | `/api/atendimento/os/:id/concluir` | `os.executar` | `{ versao, servico_prestado?, geo? }` → `ocorrencia: { id, os_em_aberto, sugerir_encerrar }` (só sugere; não encerra) |
+| POST | `/api/atendimento/os/:id/concluir` | `os.executar` | `{ versao, servico_prestado?, recebido_por?: "nome" \| { nome, parentesco? }, checklist?: { item_id: valor }, justificativa_sem_foto?, geo? }` → `ocorrencia: { id, os_em_aberto, sugerir_encerrar }` (só sugere; não encerra). Item obrigatório do checklist sem resposta (ou foto obrigatória sem foto) = **409 `checklist_incompleto`** com `faltando: [{id,nome,tipo}]`, `armazenamento_disponivel` e `ignorados`; nada muda (nem as respostas do corpo): **o app mantém o rascunho** (respostas e texto no aparelho) e reenvia depois de preencher o que falta. No `checklist` do concluir, item que não existe mais, desativado ou de foto é **ignorado** e volta em `ignorados` (a resposta de sucesso também traz `ignorados`); valor errado para um item válido continua 400. `recebido_por` fica na OS e no evento `concluida` |
+| POST | `/api/atendimento/os/:id/checklist` | `os.executar` | `{ versao, respostas: { item_id: valor \| null } }` — só em `em_execucao` (409 `os_fora_de_execucao`). `marcar` = boolean, `numero` = número, `opcao` = id da opção, `texto` = até 500. `null` tira a resposta. Item de foto não se responde aqui. Item que não é do motivo/valor errado = 400 `checklist_invalido`. → OS + `checklist_faltando` |
+| POST | `/api/atendimento/os/:id/fotos` | `os.executar` | `{ chave, conteudo_base64 (pode vir com `data:image/...;base64,`), item_id? (item de foto do checklist), legenda?, nome_arquivo? }` → 201 `{ foto, os }` (200 `repetido`; mesma chave com outra foto = 409 `chave_reusada`). Só em `em_execucao`. Mesmo armazenamento e regra dos documentos da A5: tipo pelos **bytes**, só JPG/PNG (**415 `tipo_arquivo`**), até 5 MB (**413 `arquivo_grande`**; corpo acima de 7 MB = 413 antes do handler), objeto privado. Até 10 fotos por OS (409 `fotos_demais`; removidas liberam vaga, com teto de 30 envios por OS). Foto cortada (JPG sem `FFD9` no fim, PNG sem `IEND`) = 400 `arquivo_incompleto`. Sem `FIREBASE_STORAGE_BUCKET` = 503 `armazenamento_indisponivel`. Qualquer recusa: nada gravado. Não muda a `versao` da OS; vira evento `foto` |
+| GET | `/api/atendimento/os/:id/fotos` | `os.ver`, `os.executar` ou `os.despachar` | — `{ fotos: [{ id, item_id, legenda, formato, mime, tamanho_bytes, criado_em, por, url }], limite, armazenamento_disponivel, expira_em }`. `url` é assinada e vale 5 min (pedir de novo depois); `null` se o armazenamento falhar. Só fotos ativas. Sem `os.ver` nem `os.despachar`: só OS em que a pessoa está |
+| POST | `/api/atendimento/os/:id/fotos/:foto/remover` | `os.despachar` | `{ motivo }` (3 a 200) → `{ foto, os, arquivo: apagado\|apagar_pendente\|ja_removido }`. Soft delete (`ativo:false`, `removida`), desconta `fotos_total`/`fotos_por_item` (foto obrigatória volta a faltar), evento `foto_removida`, objeto apagado do armazenamento. Repetir = `repetido` |
 | POST | `/api/atendimento/os/:id/comentarios` | `os.executar` ou `os.despachar` | `{ chave, texto }` (em OS fechada vira `nota_interna`) |
 | GET | `/api/atendimento/os/:id/aviso` | `os.despachar` ou `os.executar` | `?modelo=agendada\|a_caminho\|concluida\|livre` → `{ texto, telefone, modelos }` (texto pronto para a pessoa editar; `modelos` = os que valem para esta OS agora) |
 | POST | `/api/atendimento/os/:id/avisar` | `os.despachar` ou `os.executar` | `{ chave, modelo, texto }` → 201 (200 `repetido`: a mesma chave não manda duas vezes). Telefone sai da OS/cadastro, nunca do corpo. Falha no envio: 502 (503 sem WhatsApp) `aviso_nao_enviado`, e a mesma chave tenta de novo; aviso preso em envio por mais de 2 min também libera a mesma chave (antes disso, 409 `aviso_em_andamento`). Até 5 avisos por hora por OS (429 `avisos_demais`). Vira evento `aviso` da OS e mensagem na conversa do cliente |
@@ -1351,11 +1355,24 @@ Status: `aberta → agendada → a_caminho → em_execucao → concluida`, com `
 `cancelada` de qualquer não final. Transição proibida = 409 `transicao_invalida`; `versao` velha = 409
 `versao`. Número `OS-AAAA-NNNNNN` (contador próprio, ano em BRT). Linha do tempo: `criada`, `agendada`,
 `reagendada`, `atribuicao`, `a_caminho`, `checkin`, `pendente`, `concluida`, `cancelada`, `comentario`,
-`nota_interna`, `aviso`, `migrada`. GPS só no check-in e no check-out, com 5 casas; a coordenada não vai para
+`nota_interna`, `aviso`, `migrada`, e na fatia E3 `checklist` (ids dos itens mexidos), `foto` (`foto_id`, `item_id`) e `foto_removida`. GPS só no check-in e no check-out, com 5 casas; a coordenada não vai para
 a auditoria. Migração dos agendamentos futuros: `node scripts/migrarAgendamentos.js` (simula) / `--gravar` na
 virada, junto com a tela de OS do painel; a OS migrada nasce `aberta`, com a agenda e **sem técnico**. Prazo,
 criação e ano do número são os da migração (data original em `legado.criado_em`); OS sem contrato ganha
 `sem_contrato: true` e sai listada no relatório do script.
+
+**Checklist e fotos (fatia E3).** Checklist por motivo vem do cadastro `checklists` (semente do plano; o dono
+edita). Campos novos na OS: `checklist` (respostas), `fotos_total`, `fotos_enviadas`, `fotos_por_item`, `recebido_por`,
+`fotos_dispensadas`, `fotos_falha`. Fluxo do técnico: check-in → `/checklist` e `/fotos` (ou respostas no próprio `/concluir`,
+para o rascunho do aparelho) → `/concluir`. Armazenamento fora do ar: o concluir aceita
+`justificativa_sem_foto` (10+ caracteres) no lugar das fotos obrigatórias. "Fora do ar" = sem
+`FIREBASE_STORAGE_BUCKET`, **ou** um envio de foto falhou no armazenamento nos últimos 10 min (memória do
+processo), **ou** uma falha de foto ficou registrada nesta OS (`fotos_falha`). A OS fica com
+`fotos_dispensadas: { itens, motivo, causa: nao_configurado|falha, revisar: true, em, por }` — **sempre para
+revisão** de quem despacha: o técnico fecha na casa do cliente sem depender de outra pessoa, e o controle vem
+depois (escolha da revisão do PR, em vez de exigir `os.despachar`). Com armazenamento no ar e sem falha, a
+justificativa não dispensa nada.
+Metadado das fotos em `atd_os/<id>/anexos`; o arquivo nunca passa pela auditoria (só tamanho, item e legenda).
 
 ## Conversas — apagar mensagem
 
