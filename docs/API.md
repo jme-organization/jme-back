@@ -1160,6 +1160,8 @@ Não é rota HTTP: é um assistente dentro do WhatsApp (`services/iaWhatsapp/`).
   POP pelo nome ("JME", "OURO-PE", id) segue a regra única de `services/popNome.js`, com a lista `carregarPopsConhecidos` da porta.
   Resposta compacta: total + primeira página (20, `proximo_cursor` para a próxima), só os campos que o modelo usa; nunca CPF,
   senha nem telefone (na `descricao` de ocorrência/OS, sequência de 8+ dígitos vira `[numero]`; suspensos sem rua). Ocorrências e OS paginam por `cursor`/`proximo_cursor`. `numerosDoPainel` não dá quedas nem sinal (vai `sem_dado` com aviso para usar `quedasDoDia`); `pop` que não resolve = `erro: 'POP desconhecido'`. Cada resultado fica de 1 a 5 min em memória por (ferramenta, escopo, filtro) — falha, 30 s; cheio, sai só a entrada mais antiga.
+- **Ações com confirmação (issue #20):** com `IA_ACOES_ENABLED=true`, baixa, promessa e ocorrência — a IA propõe e a
+  pessoa responde SIM. Ver "Ações da IA com confirmação", na seção do assistente no painel.
 - **Variáveis (`.env`, nunca no repo):** `IA_WHATSAPP_ENABLED`, `ANTHROPIC_API_KEY`, `IA_TETO_USD` (padrão 90). Modelo: `claude-sonnet-5-5`.
 - **Teto de custo:** gasto acumulado em `config/ia_custo` (`gasto_usd`, `teto_usd`, `desligada`). Ao chegar no teto a IA desliga e o
   `alertaService` avisa. Para religar: zerar `gasto_usd` e pôr `desligada: false` nesse documento.
@@ -1352,7 +1354,9 @@ canal painel. **Não escreve nada** além de `ia_logs` e `ia_uso_painel`. Nasce 
 | Método | Rota | Permissão | Corpo / resposta |
 |---|---|---|---|
 | GET | `/api/ia/estado` | `ia.usar` | → `{ ok: true, ligada, motivo, mensagem }`. `motivo`: `null` (ligada) \| `flag_desligada` \| `sem_chave` \| `teto_custo` \| `erro_estado` |
-| POST | `/api/ia/chat` | `ia.usar` | `{ texto }` (1–2000 caracteres) → `{ ok: true, resposta, ferramentas: ['consultarCliente', ...] }` |
+| POST | `/api/ia/chat` | `ia.usar` | `{ texto }` (1–2000 caracteres) → `{ ok: true, resposta, ferramentas: ['consultarCliente', ...] }`; com `IA_ACOES_ENABLED=true`, também `acao_pendente` (ver abaixo) |
+| POST | `/api/ia/acoes/:id/confirmar` | `ia.agir` | sem corpo → executa a ação proposta (ver "Ações da IA com confirmação") |
+| POST | `/api/ia/acoes/:id/cancelar` | `ia.agir` | sem corpo → cancela a ação proposta |
 
 - `ia.usar`: só dono e administrador (acesso total), **não pedível e nunca avulsa** (`so_acesso_total`
   no catálogo: `POST/PUT /api/usuarios` com ela em `extras` = 400 `permissao_so_acesso_total`, e extra
@@ -1373,3 +1377,63 @@ canal painel. **Não escreve nada** além de `ia_logs` e `ia_uso_painel`. Nasce 
 - Uma pergunta por vez por pessoa (as seguintes esperam na fila).
 - Cada pergunta vira um documento em `ia_logs` com `canal: 'painel'`, `usuario_id`, pergunta, ferramentas,
   resposta e custo. A auditoria genérica guarda só os 200 primeiros caracteres da pergunta.
+
+### Ações da IA com confirmação (issue #20, flag `IA_ACOES_ENABLED`)
+
+A IA **propõe**, a pessoa **confirma**, o servidor **executa** pela rota do botão. **Nasce desligada**:
+com `IA_ACOES_ENABLED` ≠ `true` nada muda (a resposta do chat não ganha campo nenhum, o WhatsApp
+segue só consultando, as rotas de confirmar/cancelar respondem 503 `ia_acoes_desligada`).
+
+| Ação (ferramenta) | Executa pela rota | Permissão conferida na execução | Regras na proposta |
+|---|---|---|---|
+| Baixa (`proporBaixa`) | `POST /api/clientes/:id/historico/:ref/pagar` com `{ forma_pagamento }` (ref `MM/AAAA` codificado, igual ao botão) | `baixar` + limite `baixar.retroativo_dias` | só cliente da lista de cobrança, não cancelado; só o **mês atual ou o anterior** (calendário BRT); mês já pago/isento = recusa; forma: `pix`, `dinheiro`, `cartão`, `boleto`, `carnê`. **Valor nunca vai no corpo**: a rota tira do contrato |
+| Promessa (`proporPromessa`) | `POST /api/promessas` com `{ cliente_id, nome, numero, data_promessa }` | `promessa.gerenciar` | só cliente da lista de cobrança; data de hoje até 30 dias. Sempre com `cliente_id` |
+| Ocorrência (`proporOcorrencia`) | `POST /api/atendimento/ocorrencias` com `{ chave: 'ia-<id>', contrato_id, tipo, descricao[, origem] }` | `ocorrencia.abrir` | cliente da cópia do SGP; vários contratos = a IA pergunta qual; contrato tem que existir em `cad_contratos`; `ATENDIMENTO_V2_ENABLED` desligado = recusa |
+
+- **Quem:** permissão nova `ia.agir` — só acesso total (dono/administrador), **não pedível**, nunca avulsa.
+  A permissão da ação em si é conferida **de novo na execução**, pela porta da rota, com o acesso
+  **atual** da pessoa (perdeu `baixar` no meio do caminho = 403, igual ao botão). Token antigo do
+  painel e entrada de emergência não pedem ação (`sem_usuario`).
+- **Parâmetros só do que a pessoa disse** (`services/iaWhatsapp/evidencia.js`): o cliente nas mensagens
+  dela desta conversa; o mês, a forma e a data **na mensagem atual**. Texto de ferramenta (nome,
+  observação, conversa de cliente) é dado: nunca vira proposta. O resumo é montado pelo código.
+- **Pendente** em `ia_acoes_pendentes/<id>`: `tipo`, `parametros`, `resumo`, `hash` (sha256 de tipo +
+  parâmetros, conferido na confirmação), `usuario_id`, `pedida_por { usuario_id, nome, canal, numero }`,
+  `estado` (`pendente` → `confirmada` → `executada` | `falhou`; ou `expirada` | `cancelada`),
+  `criada_em`, `expira_em` (**5 min**), `confirmada_em/_ms/_via`, `executada_em`/`falhou_em`, `resultado`.
+  **Uma pendente por pessoa:** propor outra cancela a anterior (`motivo: 'substituida'`).
+- **Confirmar** marca `confirmada` numa transação **antes** de executar: dois cliques (ou SIM + clique)
+  executam uma vez só. A execução é uma chamada HTTP interna a `127.0.0.1` com um JWT de pessoa de
+  60 s amarrado à ação (`ia_acao`) e à rota (`ia_rota`), de uso único e recusado se vier de fora do
+  loopback ou com cabeçalho de proxy (`middleware/auth.js`, `tokenIaAceito`). Assim passam, sem
+  caminho novo de dinheiro: `exigirPermissao`, limite, pedido de permissão, auditoria de intenção e
+  resultado (agora com **`origem: 'ia'` e `ia_acao_id`**), baixa no SGP em segundo plano e SSE.
+- **Limite por pessoa:** `IA_ACOES_LIMITE_HORA` (padrão 10) e `IA_ACOES_LIMITE_DIA` (padrão 30) ações
+  confirmadas; passou, a IA recusa propor e a confirmação responde 429 `limite`.
+- **Alerta ao dono** (`alertaService`, evento `ia_acao_executada`) a cada ação executada (ou tentada)
+  nos 7 dias seguintes à primeira vez que a flag foi vista ligada (`config/ia_acoes.ligada_ms`).
+- `ia_logs` ganha `acao_id` na pergunta que propôs e um registro `tipo: 'acao'` por confirmação.
+- Índices compostos em `ia_acoes_pendentes`: (`usuario_id`, `confirmada_ms`) e (`usuario_id`, `estado`).
+
+**Contrato para o painel (cartão de confirmação):**
+
+- `POST /api/ia/chat`, flag ligada → a resposta ganha `acao_pendente`:
+  `null` quando a pergunta não propôs nada, ou `{ id: string, resumo: string, expira_em: string ISO }`.
+  O painel mostra **o `resumo`** (texto do servidor, não da IA) com os botões Confirmar/Cancelar e
+  esconde o cartão em `expira_em`. Flag desligada → o campo **não existe** (resposta idêntica à de antes).
+- `POST /api/ia/acoes/:id/confirmar` (pode demorar: a baixa de cliente Efí espera a Efí — usar timeout de 45 s, como o botão):
+  - 200 `{ ok: true, mensagem, acao: { id, tipo, resumo, estado: 'executada', expira_em, criada_em, resultado } }`;
+  - execução recusada pela rota: **o mesmo status do botão** (403 `precisa_permissao` com `permissao`/`limite`,
+    403 `sem_permissao`, 400, 404, 409) em `{ ok: false, erro, codigo, acao }` com `acao.estado: 'falhou'`;
+    401/5xx/sem resposta da execução viram **502** `execucao_falhou` (nunca 401: não é a sessão do painel);
+  - antes de executar: 404 `nao_encontrada`; 403 `outra_pessoa` (pedida por outro usuário); 409 `expirada`,
+    `ja_confirmada`, `ja_executada`, `ja_cancelada`, `ja_falhou`, `acao_alterada` (hash); 429 `limite`;
+    503 `ia_acoes_desligada`.
+- `POST /api/ia/acoes/:id/cancelar`: 200 `{ ok: true, mensagem, acao }`; 403 `outra_pessoa`; 404; 409 `ja_<estado>`.
+
+**WhatsApp:** o número tem que estar no `ADMIN_PHONE` **e** no `telefone` de **um** usuário ativo (a
+permissão é a dele; número admin sem usuário segue só consultando). Depois de propor, a mensagem termina
+com o resumo do código e "Confirma? Responda SIM em até 5 min (ou NAO para cancelar)". `sim`/`confirmo`
+(ou `nao`/`não`/`cancela`/`cancelar`), **exatos** (maiúscula, acento e `.`/`!` no fim não contam) e com
+uma pendente da pessoa, são tratados **antes do modelo**; pendente vencida responde que expirou. Qualquer
+outra frase ("sim, mas muda pra dezembro") vai para o modelo e a pendente segue até expirar.
