@@ -19,6 +19,11 @@ const { criarSessoes } = require('./sessao');
 const { criarCusto } = require('./custo');
 const { criarFerramentas } = require('./ferramentas');
 const { criarAgente, criarClienteSdk } = require('./agente');
+const { resolverAcesso } = require('../../config/papeis');
+
+// So numero do ADMIN_PHONE chega no agente: acesso total, como o administrador
+// no painel (todos os POPs, valores). Escopo das ferramentas do painel.
+const ACESSO_ADMIN = resolverAcesso({ papeis: ['administrador'] });
 
 const LIMITE_RESPOSTA = 3500;
 
@@ -89,7 +94,7 @@ function criarIaWhatsapp({ db, enviar, alertar, env = process.env, agente = null
         if (!(await sess.ativa(msg.numero))) return false;
 
         await sess.renovar(msg.numero);
-        const r = await obterAgente().responder({ texto, historico: sess.historico(msg.numero) });
+        const r = await obterAgente().responder({ texto, historico: sess.historico(msg.numero), contexto: { acesso: ACESSO_ADMIN } });
         sess.guardarTurno(msg.numero, texto, r.texto);
         await responder(msg.jid, r.texto);
         await auditar({
@@ -134,4 +139,4 @@ function criarIaWhatsapp({ db, enviar, alertar, env = process.env, agente = null
     return { tratar };
 }
 
-module.exports = { criarIaWhatsapp, habilitada, ehAdmin };
+module.exports = { criarIaWhatsapp, habilitada, ehAdmin, ACESSO_ADMIN };

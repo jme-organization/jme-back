@@ -143,6 +143,9 @@ test('!bot abre sessao; mensagem seguinte vai pro agente; sem !bot nao vai', asy
     assert.strictEqual(await ia.tratar(msg('o fulano ta conectado?')), true);
     assert.strictEqual(agente.chamadas.length, 1);
     assert.strictEqual(agente.chamadas[0].texto, 'o fulano ta conectado?');
+    // So ADMIN_PHONE chega aqui: as ferramentas do painel recebem acesso total (todos os POPs).
+    assert.strictEqual(agente.chamadas[0].contexto.acesso.acessoTotal, true);
+    assert.strictEqual(agente.chamadas[0].contexto.acesso.pops, null);
     assert.strictEqual(enviados[1].t, 'resposta da IA');
     assert.strictEqual(enviados[1].jid, '5581990000001@s.whatsapp.net');   // mesmo thread
     assert.strictEqual([...db.cols.get('ia_logs').values()].length, 1);     // auditoria
@@ -182,11 +185,16 @@ const novasFerramentas = (sgp = sgpFalso(), olt = oltFalsa()) => criarFerramenta
 
 test('conjunto de ferramentas e SO LEITURA: nenhum nome de escrita', () => {
     const nomes = FERRAMENTAS.map((f) => f.name).sort();
-    assert.deepStrictEqual(nomes, ['consultarCliente', 'diagnosticoQueda', 'resumoCliente', 'statusConexao', 'statusOnu']);
-    assert.ok(nomes.every((n) => !/baixa|liquid|cadastr|criar|editar|atualizar|apagar|excluir|bloquear|liberar|autorizar|reiniciar|salvar|escrever|enviar/i.test(n)));
-    // e o codigo nao chama nenhum verbo de escrita do SGP/Firestore
-    const src = require('node:fs').readFileSync(require.resolve('../services/iaWhatsapp/ferramentas'), 'utf8');
-    assert.ok(!/liquidarTitulo|gerarMensalidade|runTransaction|\.update\(|\.delete\(|\.batch\(|collection\([^)]*\)\.(doc\([^)]*\)\.)?(set|add)\(/.test(src));
+    assert.deepStrictEqual(nomes, [
+        'clientesPorSituacao', 'consultarCliente', 'diagnosticoQueda', 'foraAgora', 'numerosDoPainel', 'ocorrenciasAbertas',
+        'onusSemAutorizacao', 'ordensServicoAbertas', 'promessasPagamento', 'quedasDoDia', 'resumoCliente', 'statusConexao', 'statusOnu',
+    ]);
+    assert.ok(nomes.every((n) => !/baixa|liquid|cadastr|criar|editar|atualizar|apagar|excluir|bloquear|liberar|autorizar|reiniciar|salvar|escrever|enviar|cobrar|abrir|gerar/i.test(n)));
+    // e o codigo nao chama nenhum verbo de escrita do SGP/OLT/Firestore
+    for (const arq of ['../services/iaWhatsapp/ferramentas', '../services/iaWhatsapp/ferramentasPainel']) {
+        const src = require('node:fs').readFileSync(require.resolve(arq), 'utf8');
+        assert.ok(!/liquidarTitulo|gerarMensalidade|autorizarOnu|runTransaction|\.update\(|\.delete\(|\.batch\(|collection\([^)]*\)\.(doc\([^)]*\)\.)?(set|add)\(|metodo:\s*'POST'/.test(src), arq);
+    }
 });
 
 test('consultarCliente: dado do cadastro + pagamento do SGP ao vivo, sem PIX', async () => {
@@ -281,7 +289,7 @@ test('agente: ferramenta devolve dado e a IA responde com ele (sem inventar)', a
     assert.match(volta.content, /Maria Silva/);
     // modelo e ferramentas certos, e nenhuma ferramenta de escrita no pedido
     assert.strictEqual(api.chamadas[0].model, 'claude-sonnet-5-5');
-    assert.strictEqual(api.chamadas[0].tools.length, 5);
+    assert.strictEqual(api.chamadas[0].tools.length, FERRAMENTAS.length);
     assert.match(api.chamadas[0].system, /LISTE os candidatos/);
 });
 

@@ -7,6 +7,9 @@
 // nome de escrita. Escrita entra depois, com confirmacao e plano proprio.
 //
 // Fontes:
+//   - o que o painel mostra (ONUs esperando, quedas, listas, promessas,
+//     ocorrencias/OS, numeros): ferramentasPainel.js, com o escopo de POP de quem
+//     pergunta (`contexto.acesso`)
 //   - cadastro/contrato/plano: copia do SGP no Firestore (sgp_clientes)
 //   - pagamento/boleto: SGP AO VIVO (a copia e de ontem; "ele pagou?" e do minuto)
 //   - conexao: RADIUS pelo SGP (so campos seguros: o log cru traz senha PPPoE)
@@ -14,12 +17,14 @@
 // =====================================================
 'use strict';
 
+const { criarFerramentasPainel, DEFINICOES_PAINEL } = require('./ferramentasPainel');
+
 const CACHE_INDICE_MS = 10 * 60 * 1000;
 const LOTE_LEITURA = 500;
 const MAX_CANDIDATOS = 8;
 const MAX_RESULTADO_CHARS = 6000;
 
-const FERRAMENTAS = Object.freeze([
+const FERRAMENTAS_CLIENTE = [
     {
         name: 'consultarCliente',
         description: 'Busca cliente por nome, CPF/CNPJ, login PPPoE ou id do SGP. Devolve cadastro, contratos, plano e '
@@ -76,7 +81,9 @@ const FERRAMENTAS = Object.freeze([
             additionalProperties: false,
         },
     },
-]);
+];
+
+const FERRAMENTAS = Object.freeze([...FERRAMENTAS_CLIENTE, ...DEFINICOES_PAINEL]);
 
 // ─────────────────────────────────────────────────────
 // utilidades
@@ -130,7 +137,11 @@ function limitar(valor) {
 // fabrica
 // ─────────────────────────────────────────────────────
 
-function criarFerramentas({ db, sgp, olt, agora = () => Date.now() }) {
+/**
+ * @param {object} deps
+ * @param {object} [deps.painel]  dependencias injetaveis das ferramentas do painel (testes)
+ */
+function criarFerramentas({ db, sgp, olt, agora = () => Date.now(), painel = {} }) {
     let indice = { em: 0, itens: null };
     let montando = null;
 
@@ -374,13 +385,17 @@ function criarFerramentas({ db, sgp, olt, agora = () => Date.now() }) {
         };
     }
 
-    const implementacoes = { consultarCliente, statusConexao, statusOnu, diagnosticoQueda, resumoCliente };
+    const doPainel = criarFerramentasPainel({ db, agora, deps: painel });
+    const implementacoes = { consultarCliente, statusConexao, statusOnu, diagnosticoQueda, resumoCliente, ...doPainel.implementacoes };
 
-    /** Executa uma ferramenta pelo nome; devolve string JSON limitada. */
-    async function executar(nome, entrada) {
-        const fn = implementacoes[nome];
-        if (!fn) throw new Error(`ferramenta desconhecida: ${nome}`);
-        return limitar(await fn(entrada && typeof entrada === 'object' ? entrada : {}));
+    /**
+     * Executa uma ferramenta pelo nome; devolve string JSON limitada.
+     * `contexto.acesso`: o acesso de quem pergunta (escopo de POP e dinheiro).
+     * As ferramentas do painel sem ele nao enxergam nada.
+     */
+    async function executar(nome, entrada, contexto = {}) {
+        if (!Object.prototype.hasOwnProperty.call(implementacoes, nome)) throw new Error(`ferramenta desconhecida: ${nome}`);
+        return limitar(await implementacoes[nome](entrada && typeof entrada === 'object' ? entrada : {}, contexto || {}));
     }
 
     return { definicoes: FERRAMENTAS, executar };
