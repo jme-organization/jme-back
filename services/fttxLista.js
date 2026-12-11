@@ -5,6 +5,8 @@
 // Tudo aqui e puro: recebe a lista ja com `_cliente` e devolve a pagina.
 'use strict';
 
+const popNome = require('./popNome');
+
 const POR_PAGINA_PADRAO = 50;
 const POR_PAGINA_MAX = 200;
 // Mesmas faixas das ONUs criticas (services/redeSinal.js): critico abaixo de
@@ -92,15 +94,13 @@ const semAcento = (v) => String(v ?? '').toLowerCase().normalize('NFD').replace(
 
 /**
  * O POP resolvido da ONU ({ id, docId, nome } ou null) casa com o `?pop=`?
- * Aceita nome completo ("OURO-PE"), nome curto (antes do "-") ou id, sem caixa
- * nem acento. ONU sem POP conhecido nunca casa: so aparece sem o filtro.
+ * Regra unica (services/popNome.js): nome completo ("OURO-PE") ou id, sem caixa
+ * nem acento; nome curto ("OURO") so se for unico em `pops` (os POPs da copia).
+ * ONU sem POP conhecido nunca casa: so aparece sem o filtro.
  */
-function casaPop(pop, alvo) {
+function casaPop(pop, alvo, pops = null) {
     if (!alvo) return true;
-    if (!pop) return false;
-    const a = semAcento(alvo);
-    const nome = pop.nome ? semAcento(pop.nome) : '';
-    return [nome, nome.split('-')[0], semAcento(pop.id), semAcento(pop.docId)].some((c) => c && c === a);
+    return popNome.casaPop(alvo, pop, pops);
 }
 
 /** ONU com login numa queda aberta agora (`caidos`: Set de logins em minusculo). */

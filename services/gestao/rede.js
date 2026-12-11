@@ -16,6 +16,7 @@
 const redeOnline = require('../redeOnline');
 const redeSinal = require('../redeSinal');
 const { diaBRT } = require('../sgpEspelho');
+const popNome = require('../popNome');
 
 const FRESCO_MS = 15 * 60 * 1000;
 const SINAL_VALIDO_MS = 48 * 60 * 60 * 1000;
@@ -28,20 +29,17 @@ const ID_SEGURO = /^[A-Za-z0-9_.-]{1,100}$/;
 const semAcento = (v) => String(v ?? '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').trim();
 
 /**
- * Resolve o `pop` da query contra `sgp_pops`: id, nome completo ("JME-PE") ou
- * nome curto (antes do primeiro "-", "JME"), sem diferenciar caixa/acento.
+ * Resolve o `pop` da query contra `sgp_pops` pela regra unica (services/popNome.js):
+ * id, nome completo ("JME-PE") ou nome curto ("JME") so se unico, sem caixa/acento.
  * Devolve { valores: Set<string semAcento> } (tudo que identifica o POP nos
  * eventos/ONUs), `{ valores: null }` sem filtro, ou { erro: 'pop_desconhecido' }.
  */
 async function resolverFiltroPop(db, pop) {
     if (pop === undefined || pop === null || String(pop).trim() === '') return { valores: null };
-    const alvo = semAcento(pop);
-    const curto = (n) => semAcento(String(n).split('-')[0]);
     const pops = await require('./clientes').carregarPops(db);
-    const achado = pops.find((p) => [semAcento(p.nome), semAcento(p.id), semAcento(p.docId)].includes(alvo))
-        || pops.find((p) => curto(p.nome) === alvo);
+    const achado = popNome.resolverPop(pop, pops);
     if (!achado) return { erro: 'pop_desconhecido' };
-    return { valores: new Set([achado.nome, curto(achado.nome), achado.id, achado.docId].map(semAcento).filter(Boolean)) };
+    return { valores: popNome.chavesDoPop(achado, pops) };
 }
 
 async function lerDoc(db, colecao, id) {

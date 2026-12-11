@@ -46,6 +46,8 @@ const FIBRA = /fibra|ftth|fttx|gpon|\bonu\b/i;
 // Utilidades
 // ─────────────────────────────────────────────────────
 
+const popNome = require('../popNome');
+
 const semAcento = (v) => String(v ?? '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').trim();
 const soDigitos = (v) => String(v ?? '').replace(/\D/g, '');
 
@@ -123,14 +125,9 @@ function mapaDePops(pops) {
     return m;
 }
 
-// `pop` pode ser o nome ("JME", sem diferenciar caixa/acento) ou o id.
-function resolverPop(pops, valor) {
-    const alvo = semAcento(valor);
-    if (!alvo) return null;
-    return pops.find((p) => semAcento(p.nome) === alvo || String(p.id) === alvo || String(p.docId) === alvo)
-        || pops.find((p) => semAcento(p.nome).startsWith(alvo))
-        || null;
-}
+// `pop` = nome completo, id ou nome curto unico (regra unica: services/popNome.js,
+// issue #11). Prefixo solto ("J") e curto ambiguo nao resolvem.
+const resolverPop = (pops, valor) => popNome.resolverPop(valor, pops);
 
 const valoresDoPop = (pop) => [...new Set([...variantesDeId(pop.id), ...variantesDeId(pop.docId)].map((v) => v))];
 
