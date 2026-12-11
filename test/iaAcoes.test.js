@@ -923,6 +923,8 @@ describe('Funcionalidade: Fatia 2 das acoes da IA (gerar OS, cobrar agora)', () 
         const comAgenda = { ...base, data: AMANHA, janela: 'manha', tecnico: 'Carlos Silva' };
         assert.strictEqual((await p(comAgenda, `OS de reparo ${PROTOCOLO} de manha com Carlos Silva`)).codigo, 'data_nao_dita');
         assert.strictEqual((await p(comAgenda, `OS de reparo ${PROTOCOLO} amanha com Carlos Silva`)).codigo, 'janela_nao_dita');
+        assert.strictEqual((await p({ ...comAgenda, janela: 'tarde' }, `OS de reparo ${PROTOCOLO} amanha mais tarde com Carlos Silva`)).codigo, 'janela_nao_dita');
+        assert.strictEqual((await p(base, `OS de reparo pra trocar o roteador, ocorrencia ${PROTOCOLO}`)).codigo, 'motivo_ambiguo');
         assert.strictEqual((await p({ ...comAgenda, tecnico: undefined }, `OS de reparo ${PROTOCOLO} amanha de manha`)).codigo, 'agenda_sem_tecnico');
         assert.strictEqual((await p({ ...comAgenda, tecnico: 'Carlos' }, `OS de reparo ${PROTOCOLO} amanha de manha com o Carlos`)).codigo, 'tecnico_ambiguo');
         assert.strictEqual((await p(comAgenda, `OS de reparo ${PROTOCOLO} amanha de manha`)).codigo, 'tecnico_nao_dito');
@@ -977,10 +979,74 @@ describe('Funcionalidade: Fatia 2 das acoes da IA (gerar OS, cobrar agora)', () 
         const de0 = await confirmarHttp(r.acao_pendente.id);
         assert.deepStrictEqual([de0.status, de0.body.codigo], [409, 'ja_incerta']);
         const nova = await t.acoes.propor('proporCobrarAgora', { cliente: 'Joao Pereira' }, ctxDe('cobra o joao pereira agora'));
-        assert.strictEqual(nova.codigo, 'incerta');
+        assert.ok(['incerta', 'ja_cobrado_hoje'].includes(nova.codigo), nova.codigo);
+        assert.ok(!nova.acao_id);
         await new Promise((ok) => setTimeout(ok, 50));
         assert.strictEqual(t.execs.length, 1, 'uma execucao so');
         assert.strictEqual(t.paraClientes.length, 1, 'uma mensagem so');
+    });
+
+    test('cobrar: 5xx da execucao tambem e incerta (a mensagem pode ter saido) e nao repete', async () => {
+        t.server.close();
+        t = await montar({ executorFalso: { executar: async () => ({ status: 502, corpo: { erro: 'Timeout (30s): sendMessage' } }) } });
+        const r = await pedidoCobrar();
+        const c = await confirmarHttp(r.acao_pendente.id);
+        assert.strictEqual(c.status, 502);
+        assert.match(c.body.erro, /PODE ter sido feita/);
+        assert.strictEqual(t.db._doc('ia_acoes_pendentes', r.acao_pendente.id).estado, 'incerta');
+        const nova = await t.acoes.propor('proporCobrarAgora', { cliente: 'Joao Pereira' }, ctxDe('cobra o joao pereira agora'));
+        assert.strictEqual(nova.codigo, 'incerta');
+        assert.strictEqual(t.execs.length, 1);
+    });
+
+    test('cobrar-individual com a mesma chave duas vezes: a segunda e 409 ja_tentada e nada sai', async () => {
+        const corpo = { chave: 'ia-teste-chave-1' };
+        const a = await http('POST', '/api/clientes/c1/cobrar-individual', t.usuarios.dono, corpo);
+        const b = await http('POST', '/api/clientes/c1/cobrar-individual', t.usuarios.dono, corpo);
+        assert.strictEqual(a.status, 200, JSON.stringify(a.body));
+        assert.deepStrictEqual([b.status, b.body.codigo], [409, 'ja_tentada']);
+        assert.strictEqual(t.paraClientes.length, 1);
+        const logs = docs('log_cobrancas');
+        assert.strictEqual(logs.length, 1);
+        assert.deepStrictEqual([logs[0].id, logs[0].status, logs[0].origem], ['individual-ia-teste-chave-1', 'enviado', 'ia']);
+        // botao sem chave: comportamento de sempre (registro novo a cada envio)
+        await http('POST', '/api/clientes/c1/cobrar-individual', t.usuarios.dono, {});
+        assert.strictEqual(t.paraClientes.length, 2);
+        assert.strictEqual(docs('log_cobrancas').length, 2);
+    });
+
+    test('cobrar: recusa mes atual pago/isento e quem ja foi cobrado hoje neste numero', async () => {
+        const { getCicloParaCliente } = require('../services/statusService');
+        const ciclo = getCicloParaCliente(t.db._doc('clientes', 'c1'));
+        await t.db.collection('clientes').doc('c1').collection('historico_pagamentos').doc(ciclo.docId).set({ status: 'isento' });
+        const pago = await t.acoes.propor('proporCobrarAgora', { cliente: 'Joao Pereira' }, ctxDe('cobra o joao pereira agora'));
+        assert.strictEqual(pago.codigo, 'ja_pago');
+        await t.db.collection('clientes').doc('c1').collection('historico_pagamentos').doc(ciclo.docId).set({ status: 'pendente' });
+        await t.db.collection('log_cobrancas').add({ numero: '5581999990101@c.us', data_envio: HOJE, status: 'enviado' });
+        const hoje = await t.acoes.propor('proporCobrarAgora', { cliente: 'Joao Pereira' }, ctxDe('cobra o joao pereira agora'));
+        assert.strictEqual(hoje.codigo, 'ja_cobrado_hoje');
+        assert.deepStrictEqual(docs('ia_acoes_pendentes'), []);
+    });
+
+    test('cobrar: numero mascarado no resumo, no hash; Feito e alerta com resumo curto (sem o texto do PIX)', async () => {
+        const r = await pedidoCobrar();
+        assert.match(r.acao_pendente.resumo, /\(81\) 9····-0101/);
+        assert.ok(!r.acao_pendente.resumo.includes('999990101'), 'numero inteiro nao aparece');
+        const c = await confirmarHttp(r.acao_pendente.id);
+        assert.strictEqual(c.status, 200, JSON.stringify(c.body));
+        assert.strictEqual(c.body.mensagem, 'Feito: Cobranca agora para Joao Pereira (WhatsApp (81) 9····-0101).');
+        const alerta = t.alertas.at(-1)[1];
+        assert.match(alerta, /Cobranca agora para Joao Pereira/);
+        assert.ok(!alerta.includes(t.paraClientes[0].texto.slice(0, 40)));
+        // trocou o telefone depois do resumo: o hash nao bate e nada sai
+        const r2 = await proporPeloPainel('cobra o Joao Souza agora', 'proporCobrarAgora', { cliente: 'Joao Souza' });
+        assert.ok(!r2.acao_pendente, 'Joao Souza nao tem telefone');
+        await t.db.collection('clientes').doc('c2').update({ telefones: ['5581999990202'] });
+        const r3 = await proporPeloPainel('cobra o Joao Souza agora', 'proporCobrarAgora', { cliente: 'Joao Souza' });
+        await t.db.collection('clientes').doc('c2').update({ telefones: ['5581999990999'] });
+        const c3 = await confirmarHttp(r3.acao_pendente.id);
+        assert.deepStrictEqual([c3.status, c3.body.codigo], [409, 'texto_mudou']);
+        assert.strictEqual(t.paraClientes.length, 1);
     });
 
     test('Cenario: Cobranca fora da lista — a IA recusa, igual ao botao', async () => {
@@ -1051,6 +1117,8 @@ describe('Funcionalidade: Fatia 2 das acoes da IA (gerar OS, cobrar agora)', () 
         assert.ok(!E.motivoOsDito('outro', 'outra coisa'));
         assert.ok(E.motivoOsDito('outro', 'motivo outro'));
         assert.ok(!E.janelaDita('manha', 'amanha'));
+        assert.ok(!E.janelaDita('tarde', 'passa mais tarde'));
+        assert.ok(E.janelaDita('tarde', 'pela tarde'));
         assert.ok(E.janelaDita('manha', 'amanhã de manhã'));
         assert.ok(E.horaDita('14:30', 'as 14h30'));
         assert.ok(E.horaDita('09:00', 'as 9h'));
