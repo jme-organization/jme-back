@@ -94,7 +94,7 @@ async function montar({ ligada = true, deslocMs = () => 0, sgpCliente = null, ex
     let porta = 0;
     const executor = criarExecutor({ db, baseUrl: () => `http://127.0.0.1:${porta}` });
     const execs = [];
-    const executorEspiao = { executar: async (a) => { execs.push(a); return (executorFalso || executor).executar(a); } };
+    const executorEspiao = { executar: async (a) => { execs.push(a); return (typeof executorFalso === 'function' ? executorFalso(executor) : (executorFalso || executor)).executar(a); } };
     const agora = () => Date.now() + deslocMs();
     const resolverClienteSgp = async (termo) => (sgpCliente ? sgpCliente(termo) : {
         cliente: { nome: 'Joao Pereira', dados: { contratos: [{ id: 501, contratoCentralLogin: 'joaop', servicos: [{ login: 'joaop' }] }] } },
@@ -104,7 +104,14 @@ async function montar({ ligada = true, deslocMs = () => 0, sgpCliente = null, ex
     const { configurarHttp, tratarErros } = require('../config/httpApp');
     const app = express();
     configurarHttp(app, { db });
-    const ctx = { db, banco: {}, sseService: { notificar() {}, broadcast() {} }, botAtivo: true };
+    // WhatsApp FALSO do bot (cobrar-individual manda por ele): so anota o que sairia.
+    const paraClientes = [];
+    const zapCliente = {
+        getNumberId: async (n) => ({ _serialized: `${n}@c.us` }),
+        getChatById: async () => { throw new Error('sem chat no teste'); },   // pula a "digitacao"
+        sendMessage: async (para, texto) => { paraClientes.push({ para, texto }); return { key: { id: `w${paraClientes.length}` } }; },
+    };
+    const ctx = { db, banco: {}, sseService: { notificar() {}, broadcast() {} }, botAtivo: true, client: zapCliente };
     require('../routes/clientes')(app, ctx);
     require('../routes/cobranca')(app, ctx);
     require('../routes/atendimento')(app, ctx);
@@ -125,7 +132,7 @@ async function montar({ ligada = true, deslocMs = () => 0, sgpCliente = null, ex
     });
     sgpChamadas.length = 0;
     return {
-        db, acoes, painel, zap, server, porta, alertas, execs, enviados, usuarios: { dono, outro, receb, tec },
+        db, acoes, painel, zap, server, porta, alertas, execs, enviados, paraClientes, executor, usuarios: { dono, outro, receb, tec },
         roteiro: (r) => { api = apiFalsa(r); return api; },
         api: () => api,
     };
@@ -811,5 +818,242 @@ describe('catalogo, prompt e definicoes', () => {
         assert.match(PROMPT_ACOES, /DADO/);
         // as ferramentas de LEITURA seguem as mesmas (o teste de so-leitura continua valendo)
         assert.ok(!FERRAMENTAS.some((f) => /^propor/.test(f.name)));
+    });
+});
+
+// ─────────────────────────────────────────────────────
+// Gherkin da issue #25 (fatia 2): gerar OS e cobrar agora
+// ─────────────────────────────────────────────────────
+describe('Funcionalidade: Fatia 2 das acoes da IA (gerar OS, cobrar agora)', () => {
+    const PROTOCOLO = '2026-000123';
+    const AMANHA = E.somarDias(HOJE, 1);
+    const dataBr = (iso) => iso.split('-').reverse().join('/');
+    const { montarCobrancaIndividual } = require('../services/cobrancaIndividual');
+    let osAntes;
+
+    async function semear() {
+        await t.db.collection('atd_ocorrencias').doc('oc1').set({
+            protocolo: PROTOCOLO, em_aberto: true, status: 'aberta', contrato_id: '501', cliente_id: 'cc1', pop_id: null, prioridade: 'normal', os_ids: [],
+        });
+        await t.db.collection('atd_ocorrencias').doc('oc2').set({ protocolo: '2026-000124', em_aberto: false, status: 'encerrada', contrato_id: '501', cliente_id: 'cc1', pop_id: null });
+        await t.db.collection('cad_clientes').doc('cc1').set({ nome: 'Joao Pereira' });
+        await H.gravarUsuario(t.db, { login: 'carlos1', nome: 'Carlos Silva', papeis: ['tecnico_interno'] });
+        await H.gravarUsuario(t.db, { login: 'carlos2', nome: 'Carlos Mota', papeis: ['tecnico_interno'] });
+        require('../services/usuarios').limparCache();
+    }
+    beforeEach(async () => {
+        osAntes = process.env.OS_ENABLED;
+        process.env.OS_ENABLED = 'true';
+        t = await montar();
+        await semear();
+    });
+    afterEach(() => { if (osAntes === undefined) delete process.env.OS_ENABLED; else process.env.OS_ENABLED = osAntes; });
+
+    const ctxDe = (textoAtual, anteriores = []) => ({ pessoa: pessoa(t.usuarios.dono), canal: 'painel', anteriores, textoAtual });
+    const pedidoOs = () => proporPeloPainel(`gera OS de reparo pra ocorrência ${PROTOCOLO} amanhã de manhã com o Carlos Silva`, 'proporGerarOs',
+        { ocorrencia: PROTOCOLO, motivo: 'reparo', data: AMANHA, janela: 'manha', tecnico: 'Carlos Silva' });
+    const pedidoCobrar = () => proporPeloPainel('cobra o Joao Pereira agora', 'proporCobrarAgora', { cliente: 'Joao Pereira' });
+
+    test('Cenario: Gerar OS — resumo com ocorrencia, motivo e data; so depois do SIM a OS nasce pela rota do painel', async () => {
+        const r = await pedidoOs();
+        assert.ok(r.acao_pendente, JSON.stringify(r));
+        const resumo = r.acao_pendente.resumo;
+        assert.match(resumo, new RegExp(PROTOCOLO));
+        assert.match(resumo, /reparo/);
+        assert.match(resumo, new RegExp(dataBr(AMANHA).replace(/\//g, '\\/')));
+        assert.match(resumo, /de manha/);
+        assert.match(resumo, /Carlos Silva/);
+        assert.match(resumo, /Joao Pereira/);
+        await esperarTick();
+        assert.deepStrictEqual(t.db._docs('atd_os'), [], 'nada nasce antes do SIM');
+        assert.strictEqual(t.execs.length, 0);
+
+        const c = await confirmarHttp(r.acao_pendente.id);
+        assert.strictEqual(c.status, 200, JSON.stringify(c.body));
+        assert.match(c.body.mensagem, /OS-\d{4}-\d{6}/);
+        const [os] = docs('atd_os');
+        assert.strictEqual(os.ocorrencia_id, 'oc1');
+        assert.strictEqual(os.motivo, 'reparo');
+        assert.strictEqual(os.status, 'agendada');
+        assert.deepStrictEqual(os.agenda, { data: AMANHA, janela: 'manha', hora: null });
+        assert.strictEqual(os.tecnico_id, 'carlos1');
+        assert.strictEqual(os.criada_por.id, 'dono1');
+        const aud = docs('auditoria').filter((a) => a.rota === '/api/atendimento/ocorrencias/:id/os');
+        assert.strictEqual(aud.length, 1);
+        assert.strictEqual(aud[0].origem, 'ia');
+        // pedido igual ao do botao, com a chave da acao (repetir nao gera outra OS)
+        const [ex] = t.execs;
+        assert.deepStrictEqual(montarPedido(ex), {
+            metodo: 'POST', caminho: '/api/atendimento/ocorrencias/oc1/os',
+            corpo: { chave: `ia-${r.acao_pendente.id}`, motivo: 'reparo', tecnico_id: 'carlos1', data: AMANHA, janela: 'manha' },
+        });
+    });
+
+    test('gerar OS sem agenda: OS aberta; dois confirmar = uma OS so', async () => {
+        const r = await proporPeloPainel(`abre OS de instalacao da ocorrencia ${PROTOCOLO}`, 'proporGerarOs', { ocorrencia: PROTOCOLO, motivo: 'instalacao' });
+        assert.match(r.acao_pendente.resumo, /sem agenda/);
+        const [a, b] = await Promise.all([confirmarHttp(r.acao_pendente.id), confirmarHttp(r.acao_pendente.id)]);
+        assert.deepStrictEqual([a.status, b.status].sort(), [200, 409]);
+        assert.strictEqual(docs('atd_os').length, 1);
+        assert.strictEqual(docs('atd_os')[0].status, 'aberta');
+        assert.strictEqual(t.execs.length, 1);
+    });
+
+    test('Cenario: OS desligada — a IA responde que a OS nao esta ligada e nao cria pendente', async () => {
+        process.env.OS_ENABLED = 'false';
+        const r = await t.acoes.propor('proporGerarOs', { ocorrencia: PROTOCOLO, motivo: 'reparo' }, ctxDe(`gera OS de reparo pra ocorrencia ${PROTOCOLO}`));
+        assert.strictEqual(r.codigo, 'os_desligada');
+        assert.match(r.mensagem, /nao estao ligadas/);
+        const chat = await proporPeloPainel(`gera OS de reparo pra ocorrencia ${PROTOCOLO}`, 'proporGerarOs', { ocorrencia: PROTOCOLO, motivo: 'reparo' });
+        assert.ok(!chat.acao_pendente);
+        assert.deepStrictEqual(docs('ia_acoes_pendentes'), []);
+        // a ferramenta recebeu a recusa (o modelo explica a partir dela)
+        const ultimo = t.api().chamadas.at(-1).messages.at(-1).content[0];
+        assert.match(ultimo.content, /os_desligada/);
+    });
+
+    test('gerar OS: recusas de evidencia (motivo, data, periodo, tecnico, protocolo) e de estado', async () => {
+        const p = (entrada, texto, ant) => t.acoes.propor('proporGerarOs', entrada, ctxDe(texto, ant));
+        const base = { ocorrencia: PROTOCOLO, motivo: 'reparo' };
+        assert.strictEqual((await p(base, `gera OS de visita pra ocorrencia ${PROTOCOLO}`)).codigo, 'motivo_nao_dito');
+        assert.strictEqual((await p({ ...base, motivo: 'faxina' }, `gera OS de faxina pra ${PROTOCOLO}`)).codigo, 'motivo_invalido');
+        assert.strictEqual((await p(base, 'gera OS de reparo daquela ocorrencia')).codigo, 'ocorrencia_nao_dita');
+        assert.strictEqual((await p({ ...base, ocorrencia: '2026-000999' }, 'gera OS de reparo pra 2026-000999')).codigo, 'ocorrencia_nao_encontrada');
+        assert.strictEqual((await p({ ...base, ocorrencia: '2026-000124' }, 'gera OS de reparo pra 2026-000124')).codigo, 'ocorrencia_fechada');
+        const comAgenda = { ...base, data: AMANHA, janela: 'manha', tecnico: 'Carlos Silva' };
+        assert.strictEqual((await p(comAgenda, `OS de reparo ${PROTOCOLO} de manha com Carlos Silva`)).codigo, 'data_nao_dita');
+        assert.strictEqual((await p(comAgenda, `OS de reparo ${PROTOCOLO} amanha com Carlos Silva`)).codigo, 'janela_nao_dita');
+        assert.strictEqual((await p({ ...comAgenda, tecnico: undefined }, `OS de reparo ${PROTOCOLO} amanha de manha`)).codigo, 'agenda_sem_tecnico');
+        assert.strictEqual((await p({ ...comAgenda, tecnico: 'Carlos' }, `OS de reparo ${PROTOCOLO} amanha de manha com o Carlos`)).codigo, 'tecnico_ambiguo');
+        assert.strictEqual((await p(comAgenda, `OS de reparo ${PROTOCOLO} amanha de manha`)).codigo, 'tecnico_nao_dito');
+        // "dia N" que cabe em mais de um mes da janela de agenda: pergunta o mes
+        const dia = E.somarDias(HOJE, 3);
+        const ambigua = await p({ ...comAgenda, data: dia }, `OS de reparo ${PROTOCOLO} dia ${Number(dia.slice(8))} de manha com Carlos Silva`);
+        assert.strictEqual(ambigua.codigo, 'data_ambigua');
+        assert.deepStrictEqual(docs('ia_acoes_pendentes'), []);
+        // protocolo dito numa mensagem anterior DA PESSOA vale; o resto tem que estar na atual
+        const ok = await p(base, 'reparo nela', [`ve a ocorrencia ${PROTOCOLO}`]);
+        assert.ok(ok.acao_id, JSON.stringify(ok));
+    });
+
+    test('Cenario: Cobrar agora mostra o texto exato e nada e enviado antes do SIM', async () => {
+        const cli = { id: 'c1', ...t.db._doc('clientes', 'c1') };
+        const esperado = await montarCobrancaIndividual(t.db, cli, 0);
+        const r = await pedidoCobrar();
+        assert.ok(r.acao_pendente, JSON.stringify(r));
+        assert.ok(r.acao_pendente.resumo.includes(esperado.mensagemCompleta), 'o resumo traz o texto que vai sair');
+        await esperarTick();
+        assert.deepStrictEqual(t.paraClientes, [], 'nada enviado antes do SIM');
+        assert.deepStrictEqual(t.db._docs('log_cobrancas'), []);
+
+        const c = await confirmarHttp(r.acao_pendente.id);
+        assert.strictEqual(c.status, 200, JSON.stringify(c.body));
+        assert.strictEqual(t.paraClientes.length, 1);
+        assert.strictEqual(t.paraClientes[0].texto, esperado.mensagemCompleta, 'saiu exatamente o texto mostrado');
+        assert.strictEqual(t.paraClientes[0].para, '5581999990101@c.us');
+        const aud = docs('auditoria').filter((a) => a.rota === '/api/clientes/:clienteId/cobrar-individual');
+        assert.strictEqual(aud[0].origem, 'ia');
+    });
+
+    test('cobrar: dois confirmar seguidos mandam UMA mensagem', async () => {
+        const r = await pedidoCobrar();
+        const [a, b] = await Promise.all([confirmarHttp(r.acao_pendente.id), confirmarHttp(r.acao_pendente.id)]);
+        assert.deepStrictEqual([a.status, b.status].sort(), [200, 409]);
+        assert.strictEqual(t.paraClientes.length, 1);
+        assert.strictEqual(t.execs.length, 1);
+        assert.strictEqual(docs('log_cobrancas').length, 1);
+    });
+
+    test('cobrar: sem resposta (incerta) nunca e repetida sozinha, nem pelo SIM de novo, nem por nova proposta', async () => {
+        t.server.close();
+        // A rota roda e ENVIA, mas a resposta se perde (timeout): status 0.
+        t = await montar({ executorFalso: (real) => ({ executar: async (a) => { await real.executar(a); throw new Error('timeout'); } }) });
+        const r = await pedidoCobrar();
+        const c = await confirmarHttp(r.acao_pendente.id);
+        assert.strictEqual(c.status, 502);
+        assert.match(c.body.erro, /PODE ter sido feita/);
+        assert.strictEqual(t.db._doc('ia_acoes_pendentes', r.acao_pendente.id).estado, 'incerta');
+        assert.strictEqual(t.paraClientes.length, 1);
+        const de0 = await confirmarHttp(r.acao_pendente.id);
+        assert.deepStrictEqual([de0.status, de0.body.codigo], [409, 'ja_incerta']);
+        const nova = await t.acoes.propor('proporCobrarAgora', { cliente: 'Joao Pereira' }, ctxDe('cobra o joao pereira agora'));
+        assert.strictEqual(nova.codigo, 'incerta');
+        await new Promise((ok) => setTimeout(ok, 50));
+        assert.strictEqual(t.execs.length, 1, 'uma execucao so');
+        assert.strictEqual(t.paraClientes.length, 1, 'uma mensagem so');
+    });
+
+    test('Cenario: Cobranca fora da lista — a IA recusa, igual ao botao', async () => {
+        // No SGP, fora da lista de cobranca do painel (`clientes`)
+        t.server.close();
+        t = await montar({ sgpCliente: () => ({ cliente: { nome: 'Pedro Fora', dados: { contratos: [] } } }) });
+        const fora = await t.acoes.propor('proporCobrarAgora', { cliente: 'Pedro Fora' }, ctxDe('cobra o pedro fora agora'));
+        assert.strictEqual(fora.codigo, 'fora_da_lista');
+        // Na lista, mas fora do ciclo (cancelado/bloqueado): a mesma recusa do botao
+        await t.db.collection('clientes').doc('c3').update({ status: 'bloqueado', telefones: ['5581999990303'] });
+        const botao = await http('POST', '/api/clientes/c3/cobrar-individual', t.usuarios.dono, {});
+        assert.deepStrictEqual([botao.status, botao.body.codigo], [409, 'fora_do_ciclo']);
+        const ia = await t.acoes.propor('proporCobrarAgora', { cliente: 'Maria Lima' }, ctxDe('cobra a maria lima agora'));
+        assert.strictEqual(ia.codigo, 'fora_do_ciclo');
+        assert.ok(ia.mensagem.startsWith(botao.body.erro), ia.mensagem);
+        const cancelada = await t.acoes.propor('proporCobrarAgora', { cliente: 'Ana Cancelada' }, ctxDe('cobra a ana cancelada agora'));
+        assert.strictEqual(cancelada.codigo, 'fora_do_ciclo');
+        // Sem telefone: igual ao botao tambem
+        const semTel = await t.acoes.propor('proporCobrarAgora', { cliente: 'Joao Souza' }, ctxDe('cobra o joao souza agora'));
+        assert.match(semTel.mensagem, /sem telefone/);
+        assert.deepStrictEqual(docs('ia_acoes_pendentes'), []);
+        assert.deepStrictEqual(t.paraClientes, []);
+    });
+
+    test('cobrar: texto mudou entre o resumo e o SIM = 409 texto_mudou e nada sai', async () => {
+        const r = await pedidoCobrar();
+        await t.db.collection('clientes').doc('c1').update({ dia_vencimento: 20 });
+        const c = await confirmarHttp(r.acao_pendente.id);
+        assert.deepStrictEqual([c.status, c.body.codigo], [409, 'texto_mudou']);
+        assert.deepStrictEqual(t.paraClientes, []);
+        assert.strictEqual(t.db._doc('ia_acoes_pendentes', r.acao_pendente.id).estado, 'falhou');
+    });
+
+    test('cobrar pelo WhatsApp: SIM confirma uma vez, o segundo SIM nao manda de novo', async () => {
+        t.roteiro([fala('sessao')]);
+        await t.zap.tratar(zapMsg('!bot'));
+        t.roteiro([usaTool('proporCobrarAgora', { cliente: 'Joao Pereira' }), fala('ok')]);
+        await t.zap.tratar(zapMsg('cobra o joao pereira agora'));
+        assert.match(t.enviados.at(-1), /Texto que o cliente vai receber/);
+        await t.zap.tratar(zapMsg('SIM'));
+        await t.zap.tratar(zapMsg('SIM'));
+        assert.strictEqual(t.paraClientes.length, 1);
+        assert.strictEqual(t.execs.length, 1);
+    });
+
+    test('Flag desligada: as duas acoes novas recusam e nao criam pendente', async () => {
+        t.server.close();
+        t = await montar({ ligada: false });
+        await semear();
+        const a = await t.acoes.propor('proporGerarOs', { ocorrencia: PROTOCOLO, motivo: 'reparo' }, ctxDe(`gera OS de reparo ${PROTOCOLO}`));
+        const b = await t.acoes.propor('proporCobrarAgora', { cliente: 'Joao Pereira' }, ctxDe('cobra o joao pereira agora'));
+        assert.deepStrictEqual([a.codigo, b.codigo], ['desligada', 'desligada']);
+        assert.deepStrictEqual(docs('ia_acoes_pendentes'), []);
+    });
+
+    test('permissao propria de cada acao: sem os.despachar / cobranca.disparar nao propoe', async () => {
+        const semOs = { ...ACESSO_TOTAL, acessoTotal: false, permissoes: new Set(['ia.agir', 'cobranca.disparar']) };
+        const semCobrar = { ...ACESSO_TOTAL, acessoTotal: false, permissoes: new Set(['ia.agir', 'os.despachar']) };
+        const ctx = (acesso, textoAtual) => ({ ...ctxDe(textoAtual), pessoa: pessoa(t.usuarios.dono, acesso) });
+        assert.strictEqual((await t.acoes.propor('proporGerarOs', { ocorrencia: PROTOCOLO, motivo: 'reparo' }, ctx(semOs, `OS de reparo ${PROTOCOLO}`))).codigo, 'sem_permissao');
+        assert.strictEqual((await t.acoes.propor('proporCobrarAgora', { cliente: 'Joao Pereira' }, ctx(semCobrar, 'cobra joao pereira'))).codigo, 'sem_permissao');
+    });
+
+    test('evidencia: motivo, periodo e hora', () => {
+        assert.ok(E.motivoOsDito('reparo', 'OS de reparo'));
+        assert.ok(!E.motivoOsDito('reparo', 'OS de visita'));
+        assert.ok(E.motivoOsDito('troca_equipamento', 'trocar a ONU'));
+        assert.ok(!E.motivoOsDito('outro', 'outra coisa'));
+        assert.ok(E.motivoOsDito('outro', 'motivo outro'));
+        assert.ok(!E.janelaDita('manha', 'amanha'));
+        assert.ok(E.janelaDita('manha', 'amanhã de manhã'));
+        assert.ok(E.horaDita('14:30', 'as 14h30'));
+        assert.ok(E.horaDita('09:00', 'as 9h'));
+        assert.ok(!E.horaDita('09:00', 'as 19h'));
     });
 });
