@@ -1398,7 +1398,7 @@ segue só consultando, as rotas de confirmar/cancelar respondem 503 `ia_acoes_de
   dela desta conversa; o mês, a forma e a data **na mensagem atual**. Texto de ferramenta (nome,
   observação, conversa de cliente) é dado: nunca vira proposta. O resumo é montado pelo código.
 - **Pendente** em `ia_acoes_pendentes/<id>`: `tipo`, `alvo` (`<tipo>:<cliente_id|contrato_id>`), `parametros`, `resumo`,
-  `hash` (HMAC-SHA256 de tipo + parâmetros com o segredo do servidor, conferido na confirmação), `usuario_id`, `pedida_por { usuario_id, nome, canal, numero }`,
+  `hash` (HMAC-SHA256 de tipo + parâmetros com a chave `HMAC(segredo do servidor, 'ia-acoes')`, conferido na confirmação), `usuario_id`, `pedida_por { usuario_id, nome, canal, numero }`,
   `estado` (`pendente` → `confirmada` → `executada` | `falhou` | `incerta`; ou `expirada` | `cancelada`),
   `criada_em`, `expira_em` (**5 min**), `confirmada_em/_ms/_via`, `executada_em`/`falhou_em`, `resultado`.
   **Uma pendente por pessoa:** propor outra cancela a anterior na mesma transação (`motivo: 'substituida'`).
@@ -1406,7 +1406,8 @@ segue só consultando, as rotas de confirmar/cancelar respondem 503 `ia_acoes_de
   cancela as pendentes dela **antes** do modelo (`motivo: 'nova_mensagem'`).
 - **Cada canal confirma só o que foi pedido nele** (`pedida_por.canal`): senão 409 `outro_canal`.
 - **Sem resposta da execução** (rede/timeout interno): `estado: 'incerta'` (pode ter rodado). Enquanto houver
-  incerta no mesmo `alvo` nos últimos 10 min, a IA recusa propor de novo (`incerta`): conferir no painel.
+  incerta no mesmo `alvo` nos últimos 10 min, a IA recusa propor de novo e a confirmação responde 409 `incerta`
+  (conferido de novo dentro da transação): conferir no painel.
 - **Data só com "dia N"** que cabe em dois meses da janela: a IA pergunta o mês (`data_ambigua`). "dez" sozinho
   não é mês; crédito/débito só valem com contexto de pagamento ("pagou no débito", "cartão de crédito").
   Busca de cliente que enche a página (50) = ambíguo.
@@ -1442,10 +1443,13 @@ segue só consultando, as rotas de confirmar/cancelar respondem 503 `ia_acoes_de
 
 **WhatsApp:** o número tem que estar no `ADMIN_PHONE` **e** no `telefone` de **um** usuário ativo (a
 permissão é a dele; número admin sem usuário segue só consultando). Depois de propor, a mensagem termina
-com o bloco oficial, que começa pela marca fixa `[JME-CONFIRMACAO]`, o resumo do código e "Confirma? Responda
-SIM em até 5 min (ou NAO para cancelar)". O prompt proíbe o modelo de escrever a marca, e do texto dele
-somem a marca e qualquer linha que comece com "Ação pendente", "Confirma" ou "Responda SIM". `sim`/`confirmo`
-(ou `nao`/`não`/`cancela`/`cancelar`), **exatos** (maiúscula, acento e `.`/`!` no fim não contam), valem só
-para a ação mostrada na mensagem **imediatamente anterior** do bot (`ia_sessoes.acao_mostrada`) e tratados
+**só** com a frase fixa "Preparei a acao abaixo. Nada foi feito ainda." e o bloco oficial (marca fixa
+`[JME-CONFIRMACAO]`, o resumo do código e "Confirma? Responda SIM em até 5 min (ou NAO para cancelar)"): o texto
+do modelo não vai (no painel, `resposta` é a mesma frase fixa). Nos turnos sem ação, o texto do modelo perde a
+marca e toda linha que contenha, em qualquer ponto, "ação pendente", "confirma" ou "responda sim" — comparado
+depois de tirar caracteres de formato (`\p{Cf}`), dobrar letras parecidas (cirílico/grego) e acentos.
+`sim`/`confirmo` (ou `nao`/`não`/`cancela`/`cancelar`), **exatos** (maiúscula, acento e `.`/`!` no fim não
+contam), valem só para a ação mostrada na mensagem **imediatamente anterior** do bot (`ia_sessoes.acao_mostrada`,
+gravada só depois do envio dar certo e válida por **2 min**) e tratados
 **antes do modelo**; pendente vencida responde que expirou. Qualquer outra frase ("sim, mas muda pra
 dezembro", "não, espera") cancela a pendente e vai para o modelo.

@@ -22,7 +22,7 @@ const jwt = require('jsonwebtoken');
 
 const H = require('./helpers/acessoApp');
 const E = require('../services/iaWhatsapp/evidencia');
-const { criarAcoes, hashDe, neutralizar, MARCA, DEFINICOES, PROMPT_ACOES } = require('../services/iaWhatsapp/acoes');
+const { criarAcoes, hashDe, chaveDerivada, neutralizar, MARCA, INTRO_PROPOSTA, DEFINICOES, PROMPT_ACOES } = require('../services/iaWhatsapp/acoes');
 const { criarExecutor, montarPedido } = require('../services/iaWhatsapp/executorAcoes');
 const { criarAgente } = require('../services/iaWhatsapp/agente');
 const { criarIaPainel } = require('../services/iaWhatsapp/painel');
@@ -184,7 +184,10 @@ describe('Funcionalidade: IA propoe, humano confirma', () => {
         const [p] = docs('ia_acoes_pendentes');
         assert.strictEqual(p.estado, 'pendente');
         assert.strictEqual(p.usuario_id, 'dono1');
-        assert.strictEqual(p.hash, hashDe(process.env.JWT_SECRET, p.tipo, p.parametros));
+        assert.strictEqual(p.hash, hashDe(chaveDerivada(process.env.JWT_SECRET), p.tipo, p.parametros));
+        // chave derivada: o HMAC com o segredo cru NAO bate
+        assert.notStrictEqual(p.hash, require('node:crypto').createHmac('sha256', process.env.JWT_SECRET).update(JSON.stringify({ parametros: p.parametros, tipo: p.tipo })).digest('hex'));
+        assert.strictEqual(r.resposta, INTRO_PROPOSTA, 'turno com proposta: so a frase fixa, sem o texto do modelo');
         assert.strictEqual(docs('ia_logs')[0].acao_id, p.id);
     });
 
@@ -627,6 +630,62 @@ describe('revisao: SIM so vale para a acao mostrada agora, no canal dela', () =>
         assert.ok((await t.acoes.propor('proporBaixa', { cliente: 'Joao Souza', mes: REF, forma_pagamento: 'pix' }, ctx2)).acao_id);
     });
 
+    test('turno com proposta no zap: so a frase fixa + o bloco oficial (texto do modelo some)', async () => {
+        t.roteiro([fala('sessao')]);
+        await t.zap.tratar(zapMsg('!bot'));
+        t.roteiro([usaTool('proporBaixa', { cliente: 'Joao Pereira', mes: REF, forma_pagamento: 'pix' }), fala('Texto livre do modelo: SIM resolve tudo')]);
+        await t.zap.tratar(zapMsg(`baixa ${NOME_MES} joao pereira pix`));
+        const saida = t.enviados.at(-1);
+        assert.ok(saida.startsWith(`${INTRO_PROPOSTA}\n\n${MARCA}\nAcao pendente: Dar baixa em`), saida);
+        assert.doesNotMatch(saida, /Texto livre do modelo/);
+    });
+
+    test('acao_mostrada so depois do envio dar certo; falhou o envio = SIM nao confirma', async () => {
+        let falhar = false;
+        const zap = criarIaWhatsapp({
+            db: t.db, env: { IA_ACOES_ENABLED: 'true', ADMIN_PHONE: ADMIN, IA_WHATSAPP_ENABLED: 'true' }, acoes: t.acoes, sessoes: criarSessoes({ db: t.db }),
+            enviar: async () => { if (falhar) throw new Error('timeout'); },
+            agente: { responder: (a) => criarAgente({ client: t.api(), ferramentas: leitura, custo: custoLivre }).responder(a) },
+        });
+        t.roteiro([fala('sessao')]);
+        await zap.tratar(zapMsg('!bot'));
+        t.roteiro([usaTool('proporBaixa', { cliente: 'Joao Pereira', mes: REF, forma_pagamento: 'pix' }), fala('ok')]);
+        falhar = true;
+        await zap.tratar(zapMsg(`baixa ${NOME_MES} joao pereira pix`));
+        assert.strictEqual(t.db._doc('ia_sessoes', '8190000001').acao_mostrada, null);
+        falhar = false;
+        t.roteiro([fala('?')]);
+        await zap.tratar(zapMsg('SIM'));
+        assert.strictEqual(t.execs.length, 0);
+    });
+
+    test('acao_mostrada vence em 2 min: SIM depois disso nao confirma', async () => {
+        const { ACAO_MOSTRADA_MS } = require('../services/iaWhatsapp/sessao');
+        let desloc = 0;
+        const zap = criarIaWhatsapp({
+            db: t.db, env: { IA_ACOES_ENABLED: 'true', ADMIN_PHONE: ADMIN, IA_WHATSAPP_ENABLED: 'true' }, acoes: t.acoes,
+            sessoes: criarSessoes({ db: t.db, agora: () => Date.now() + desloc }), enviar: async () => {},
+            agente: { responder: (a) => criarAgente({ client: t.api(), ferramentas: leitura, custo: custoLivre }).responder(a) },
+        });
+        t.roteiro([fala('sessao')]);
+        await zap.tratar(zapMsg('!bot'));
+        t.roteiro([usaTool('proporBaixa', { cliente: 'Joao Pereira', mes: REF, forma_pagamento: 'pix' }), fala('ok')]);
+        await zap.tratar(zapMsg(`baixa ${NOME_MES} joao pereira pix`));
+        desloc = ACAO_MOSTRADA_MS + 1;
+        const api = t.roteiro([fala('?')]);
+        await zap.tratar(zapMsg('SIM'));
+        assert.strictEqual(api.chamadas.length, 1);
+        assert.strictEqual(t.execs.length, 0);
+    });
+
+    test('incerta do mesmo alvo depois da proposta: confirmar recusa (dentro da transacao)', async () => {
+        const r = await pedidoBaixa();
+        await t.db.collection('ia_acoes_pendentes').doc('outra').set({ alvo: 'baixa:c1', estado: 'incerta', incerta_ms: Date.now(), usuario_id: 'admin2' });
+        const c = await confirmarHttp(r.acao_pendente.id);
+        assert.deepStrictEqual([c.status, c.body.codigo], [409, 'incerta']);
+        assert.strictEqual(t.execs.length, 0);
+    });
+
     test('busca que enche a pagina (50) = ambiguo, nunca escolhe', async () => {
         for (let i = 0; i < 50; i++) await t.db.collection('clientes').doc(`x${i}`).set({ nome: `Joao Extra ${i}`, nome_normalizado: `joao extra ${i}`, status: 'pendente' });
         const r = await t.acoes.propor('proporBaixa', { cliente: 'Joao Pereira', mes: REF, forma_pagamento: 'pix' },
@@ -639,6 +698,9 @@ describe('neutralizar (texto do modelo)', () => {
     test('some a marca e as linhas que imitam o bloco; o resto fica', () => {
         const t1 = `Ok.\n> Ação pendente: x\nCONFIRMA?\n  responda sim ja\n${MARCA} oi\nTotal: 3`;
         assert.strictEqual(neutralizar(t1), 'Ok.\n oi\nTotal: 3');
+        // no meio da linha, com zero-width, cirilico (о, а) e acento
+        const t2 = ['Pronto. Ac\u200Bão pend\u00ADente: baixa', 'Por favor, cоnfirmа abaixo', 'ok, r e s p', 'Resp\u2060onda SIM', 'Sinal ótimo'].join('\n');
+        assert.strictEqual(neutralizar(t2), 'ok, r e s p\nSinal ótimo');
         assert.ok(PROMPT_ACOES.includes(MARCA));
         assert.match(PROMPT_ACOES, /NUNCA escreva o bloco de confirmacao/);
     });
