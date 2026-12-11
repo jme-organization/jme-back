@@ -5,6 +5,15 @@ Todas as mudanças relevantes deste projeto. Formato baseado em
 
 ## [Não lançado]
 
+### Adicionado
+
+- Ações da IA, fatia 2: `gerarOs` (gera OS de uma ocorrência em aberto pelo protocolo, com motivo e, se dita, a agenda com técnico; recusa com `OS_ENABLED` desligada sem criar pendente) e `cobrarAgora` (manda a cobrança individual; o resumo mostra o texto exato que o cliente vai receber; cliente fora da lista ou do ciclo é recusado igual ao botão). Mesmo mecanismo da #20: proposta, SIM/Confirmar e a rota do botão (#25)
+- `POST /api/clientes/:clienteId/cobrar-individual` aceita `texto_hash` opcional: texto mudou desde que foi mostrado = 409 `texto_mudou`, nada é enviado (#25)
+
+### Alterado
+
+- O texto da cobrança individual passa a ser montado por `services/cobrancaIndividual.js`, compartilhado pela rota e pela IA (#25)
+
 ## [1.24.0] - 2026-12-10
 
 ### Adicionado
