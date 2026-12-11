@@ -11,6 +11,9 @@
 // - Historico curto por pessoa, so em memoria: 12 mensagens, expira 15 min parado.
 // - Uma pergunta por vez por pessoa (fila), como no zap.
 // - Cada pergunta vai para `ia_logs` com canal 'painel'.
+// - Acoes com confirmacao (issue #20, IA_ACOES_ENABLED, ver acoes.js): quem tem
+//   `ia.agir` recebe as ferramentas de proposta; a resposta ganha `acao_pendente`
+//   ({ id, resumo, expira_em } ou null). Confirmar/cancelar e outra rota, sem modelo.
 // =====================================================
 'use strict';
 
@@ -70,8 +73,9 @@ class ErroIa extends Error {
  * @param {object} [deps.custo]   injetavel nos testes ({ liberada, registrar })
  * @param {object} [deps.ferramentas]  instancia compartilhada com o WhatsApp (cache unico)
  * @param {Function} [deps.agora]
+ * @param {object} [deps.acoes]  acoes.js (criarAcoes), instancia compartilhada com o WhatsApp
  */
-function criarIaPainel({ db, alertar, env = process.env, agente = null, custo = null, ferramentas = null, sgp = null, olt = null, agora = () => Date.now() }) {
+function criarIaPainel({ db, alertar, env = process.env, agente = null, custo = null, ferramentas = null, sgp = null, olt = null, agora = () => Date.now(), acoes = null }) {
     const cst = custo || criarCusto({ db, alertar, env });
     let agenteReal = agente;
     const historicos = new Map();   // usuario -> { mensagens, expira }
@@ -171,7 +175,14 @@ function criarIaPainel({ db, alertar, env = process.env, agente = null, custo = 
 
         if (cancelado()) throw desistiu();
         // O acesso de quem pergunta vai ate as ferramentas: o escopo de POP e o da rota.
-        const r = await obterAgente().responder({ texto, historico: historico(usuario.id), contexto: { acesso } });
+        const hist = historico(usuario.id);
+        const comAcoes = Boolean(acoes && acoes.habilitadas());
+        const pacote = comAcoes ? acoes.paraAgente({
+            pessoa: usuario.idReal ? { id: usuario.idReal, nome: usuario.nome, acesso } : null,
+            canal: 'painel', textoAtual: texto, anteriores: hist.filter((m) => m.role === 'user').map((m) => m.content),
+        }) : null;
+        const r = await obterAgente().responder({ texto, historico: hist, contexto: { acesso }, ...(pacote ? { acoes: pacote.acoes } : {}) });
+        const acao = pacote?.turno.acao || null;
         await somarUso(usuario.id, r.usd);
         await auditar({
             canal: 'painel',
@@ -184,16 +195,20 @@ function criarIaPainel({ db, alertar, env = process.env, agente = null, custo = 
             tokens: r.usage,
             passos: r.passos,
             ...(r.erro ? { erro: r.erro } : {}),
+            ...(acao ? { acao_id: acao.id } : {}),
         });
 
         if (r.bloqueada) throw new ErroIa(503, 'ia_desligada', MOTIVOS.teto_custo, { motivo: 'teto_custo' });
         if (r.erro) throw new ErroIa(502, 'ia_indisponivel', MSG_INDISPONIVEL);
 
-        guardarTurno(usuario.id, texto, r.texto);
+        // A memoria guarda o resumo do CODIGO junto, para o modelo saber o que ficou pendente.
+        guardarTurno(usuario.id, texto, acao ? `${r.texto}\n[Acao pendente ${acao.id}: ${acao.resumo}]` : r.texto);
         return {
             ok: true,
             resposta: r.texto,
             ferramentas: (r.ferramentas || []).map((f) => f.nome),
+            // So com a flag ligada: desligada, a resposta e identica a de antes.
+            ...(comAcoes ? { acao_pendente: acao ? { id: acao.id, resumo: acao.resumo, expira_em: acao.expira_em } : null } : {}),
         };
     }
 
@@ -208,7 +223,11 @@ function criarIaPainel({ db, alertar, env = process.env, agente = null, custo = 
         const t = typeof texto === 'string' ? texto.trim() : '';
         if (!t) throw new ErroIa(400, 'requisicao_invalida', 'Escreva a pergunta.');
         if (t.length > MAX_CHARS_PERGUNTA) throw new ErroIa(400, 'requisicao_invalida', `Pergunta longa demais (máximo ${MAX_CHARS_PERGUNTA} caracteres).`);
-        const u = { id: idSeguro(usuario?.id), nome: usuario?.nome || null };
+        const u = {
+            id: idSeguro(usuario?.id), nome: usuario?.nome || null,
+            // id de verdade (o do token): dono da acao proposta, conferido na confirmacao.
+            idReal: typeof usuario?.id === 'string' && usuario.id ? usuario.id : null,
+        };
 
         const anterior = filas.get(u.id) || Promise.resolve();
         const atual = anterior.catch(() => {}).then(() => processar({ usuario: u, texto: t, cancelado, acesso }));

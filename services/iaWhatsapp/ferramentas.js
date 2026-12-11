@@ -398,7 +398,9 @@ function criarFerramentas({ db, sgp, olt, agora = () => Date.now(), painel = {} 
         return limitar(await implementacoes[nome](entrada && typeof entrada === 'object' ? entrada : {}, contexto || {}));
     }
 
-    return { definicoes: FERRAMENTAS, executar };
+    // `resolverCliente` nao e ferramenta do modelo: as acoes da IA (acoes.js) acham o
+    // cliente da copia do SGP pelo mesmo indice (abrir ocorrencia).
+    return { definicoes: FERRAMENTAS, executar, resolverCliente: resolver };
 }
 
 module.exports = { criarFerramentas, FERRAMENTAS };

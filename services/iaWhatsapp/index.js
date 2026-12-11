@@ -11,6 +11,10 @@
 // - `!bot` abre a sessao (15 min), `!sair` fecha. Com sessao aberta, cada texto
 //   do admin vai pro agente.
 // - `tratar` NUNCA rejeita (rejeicao sem tratamento derruba o processo no Node 22).
+// - Acoes com confirmacao (issue #20, IA_ACOES_ENABLED, ver acoes.js): o numero
+//   tem que bater com o `telefone` de um usuario ativo; a permissao e a dele.
+//   "SIM"/"confirmo" (ou "nao"/"cancela") EXATO, com pendente dele, e tratado
+//   AQUI, antes do modelo: o modelo nunca decide que houve confirmacao.
 // =====================================================
 'use strict';
 
@@ -20,12 +24,18 @@ const { criarCusto } = require('./custo');
 const { criarFerramentas } = require('./ferramentas');
 const { criarAgente, criarClienteSdk } = require('./agente');
 const { resolverAcesso } = require('../../config/papeis');
+const { norm } = require('./evidencia');
 
 // So numero do ADMIN_PHONE chega no agente: acesso total, como o administrador
 // no painel (todos os POPs, valores). Escopo das ferramentas do painel.
 const ACESSO_ADMIN = resolverAcesso({ papeis: ['administrador'] });
 
 const LIMITE_RESPOSTA = 3500;
+const SIM = new Set(['sim', 'confirmo']);
+const NAO = new Set(['nao', 'cancela', 'cancelar']);
+
+/** "Sim!" -> 'sim'; "sim, mas muda pra dezembro" fica como esta (vai pro agente). */
+const respostaCurta = (t) => norm(t).trim().replace(/[\s.!]+$/, '');
 
 function habilitada(env = process.env) {
     return String(env.IA_WHATSAPP_ENABLED || '').trim().toLowerCase() === 'true';
@@ -46,8 +56,9 @@ function ehAdmin(numero, env = process.env) {
  * @param {object} [deps.agente]     injetavel nos testes
  * @param {object} [deps.sessoes]    injetavel nos testes
  * @param {object} [deps.ferramentas]  instancia compartilhada com o painel (cache unico)
+ * @param {object} [deps.acoes]  acoes.js (criarAcoes), instancia compartilhada com o painel
  */
-function criarIaWhatsapp({ db, enviar, alertar, env = process.env, agente = null, sessoes = null, sgp = null, olt = null, ferramentas = null }) {
+function criarIaWhatsapp({ db, enviar, alertar, env = process.env, agente = null, sessoes = null, sgp = null, olt = null, ferramentas = null, acoes = null }) {
     const sess = sessoes || criarSessoes({ db });
     const custo = criarCusto({ db, alertar, env });
     let agenteReal = agente;
@@ -94,10 +105,31 @@ function criarIaWhatsapp({ db, enviar, alertar, env = process.env, agente = null
         if (!(await sess.ativa(msg.numero))) return false;
 
         await sess.renovar(msg.numero);
-        const r = await obterAgente().responder({ texto, historico: sess.historico(msg.numero), contexto: { acesso: ACESSO_ADMIN } });
-        sess.guardarTurno(msg.numero, texto, r.texto);
-        await responder(msg.jid, r.texto);
+        const comAcoes = Boolean(acoes && acoes.habilitadas());
+        const pessoa = comAcoes ? await acoes.pessoaDoTelefone(msg.numero) : null;
+
+        if (comAcoes && pessoa) {
+            const curta = respostaCurta(texto);
+            if (SIM.has(curta) || NAO.has(curta)) {
+                const pend = await acoes.pendenteDe(pessoa.id);
+                if (pend) return confirmarOuCancelar(msg, texto, pessoa, pend, SIM.has(curta));
+            }
+        }
+
+        const historico = sess.historico(msg.numero);
+        const pacote = comAcoes ? acoes.paraAgente({
+            pessoa, canal: 'whatsapp', numero: msg.numero, textoAtual: texto,
+            anteriores: historico.filter((m) => m.role === 'user').map((m) => m.content),
+        }) : null;
+        const r = await obterAgente().responder({ texto, historico, contexto: { acesso: ACESSO_ADMIN }, ...(pacote ? { acoes: pacote.acoes } : {}) });
+        const acao = pacote?.turno.acao || null;
+        // O resumo que a pessoa confirma e o do CODIGO, nunca o texto do modelo.
+        const sufixo = acao ? `\n\nAcao pendente: ${acao.resumo}\nConfirma? Responda SIM em ate 5 min (ou NAO para cancelar).` : '';
+        const final = `${String(r.texto).slice(0, LIMITE_RESPOSTA - sufixo.length)}${sufixo}`;
+        sess.guardarTurno(msg.numero, texto, final);
+        await responder(msg.jid, final);
         await auditar({
+            ...(acao ? { acao_id: acao.id } : {}),
             canal: 'whatsapp',
             numero: chaveInterna(msg.numero),
             pergunta: texto.slice(0, 1000),
@@ -107,6 +139,27 @@ function criarIaWhatsapp({ db, enviar, alertar, env = process.env, agente = null
             tokens: r.usage,
             passos: r.passos,
             ...(r.erro ? { erro: r.erro } : {}),
+        });
+        return true;
+    }
+
+    /** SIM/NAO com pendente da pessoa: codigo puro, sem modelo. */
+    async function confirmarOuCancelar(msg, texto, pessoa, pend, sim) {
+        let resposta;
+        try {
+            const r = sim
+                ? await acoes.confirmar({ id: pend.id, pessoa, canal: 'whatsapp' })
+                : await acoes.cancelar({ id: pend.id, pessoa, canal: 'whatsapp' });
+            resposta = r.mensagem;
+        } catch (e) {
+            if (e?.name !== 'ErroAcao') throw e;
+            resposta = e.message;
+        }
+        sess.guardarTurno(msg.numero, texto, resposta);
+        await responder(msg.jid, resposta);
+        await auditar({
+            canal: 'whatsapp', numero: chaveInterna(msg.numero), usuario_id: pessoa.id, acao_id: pend.id,
+            confirmacao: sim ? 'sim' : 'nao', pergunta: texto.slice(0, 100), resposta: String(resposta).slice(0, 500),
         });
         return true;
     }

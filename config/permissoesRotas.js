@@ -578,6 +578,9 @@ const TABELA = [
     // ── assistente de IA do painel (so leitura; o POST nao escreve nada fora de ia_logs) ──
     ['GET', ['/api/ia/estado'], 'ia.usar'],
     ['POST', ['/api/ia/chat'], 'ia.usar', { corpoAuditoria: corpoIaChat }],
+    // Confirmar/cancelar acao proposta pela IA (issue #20): sem modelo no meio. A
+    // execucao passa de novo por esta porta, na rota do botao, com origem 'ia'.
+    ['POST', ['/api/ia/acoes/:id/confirmar', '/api/ia/acoes/:id/cancelar'], 'ia.agir', { corpoAuditoria: () => ({}) }],
 
     // ── novas: usuarios, permissoes, auditoria ──
     ['GET', ['/api/usuarios', '/api/usuarios/:id'], 'usuarios.gerenciar'],
