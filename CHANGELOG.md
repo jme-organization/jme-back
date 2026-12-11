@@ -14,6 +14,11 @@ Todas as mudanças relevantes deste projeto. Formato baseado em
 ### Alterado
 
 - O texto da cobrança individual passa a ser montado por `services/cobrancaIndividual.js`, compartilhado pela rota e pela IA (#25)
+- **Ligar `OS_ENABLED` só depois das telas da E3 no painel.** O concluir da OS agora exige o checklist do motivo: o pwa v1.24.0 (Minhas OS / ações de execução) chama `concluir` sem checklist e sem fotos, e para os motivos com item obrigatório na semente recebe 409 `checklist_incompleto` (#26)
+
+### Corrigido
+
+- Auditoria do upload de documento (A5): o tamanho do arquivo saía errado porque a limpeza do base64 tirava a letra "s" em vez dos espaços (#26)
 
 ## [1.24.0] - 2026-12-10
 
