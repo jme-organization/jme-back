@@ -18,7 +18,7 @@ if (process.env.NODE_ENV === 'production') {
     try {
         serviceAccount = JSON.parse(credsJson);
     } catch (e) {
-        throw new Error('❌ Erro ao parsear FIREBASE_CREDENTIALS_JSON: ' + e.message);
+        throw new Error('❌ Erro ao parsear FIREBASE_CREDENTIALS_JSON: ' + e.message, { cause: e });
     }
     
 } else {

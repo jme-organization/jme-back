@@ -19,6 +19,8 @@ module.exports = [
       'no-control-regex': 'off',
       'no-case-declarations': 'off',
       'no-inner-declarations': 'off',
+      // Nova no recommended do eslint 10; acusa 14 pontos em codigo ja estavel (init defensivo). Revisar depois, sem mexer em codigo na troca de versao.
+      'no-useless-assignment': 'off',
     },
   },
 ];
