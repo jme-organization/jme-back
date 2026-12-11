@@ -806,9 +806,23 @@ Alarmes ativos mais recentes (`display alarm active all`, limitado a algumas pá
 
 Lê a cópia diária do SGP no Firestore (`sgp_contratos` + `sgp_clientes`, `sgp_pops`, `sgp_planos`, `sgp_onus`). Todas exigem autenticação e **nada escreve** no SGP, na OLT nem no banco. Toda consulta ao Firestore tem `limit`. `cobrado_pelo_painel` é o rótulo gravado na cópia a partir da lista do painel — **nunca** é inferido pelo POP.
 
+### Nome do POP
+
+O painel manda e guarda o POP pelo **nome curto** (`JME`, `OURO`, `MANO`, `ERI`); a cópia do SGP
+grava o **nome completo** (`JME-PE`). Todo `?pop=` (gestão, rede, fttx, atendimento, OS) e o escopo de
+acesso (`pops` do usuário) usam a mesma regra, em `services/popNome.js` (issue #11):
+
+1. nome completo, id ou docId do `sgp_pops`, sem caixa/acento — casando com **um** POP só;
+2. senão, nome curto (o que vem antes do primeiro `-`) — **só se um único POP** tiver esse curto.
+   Dois POPs com o mesmo curto (`JME-PE` e `JME-PB`): `JME` não identifica nenhum dos dois
+   (`400 pop_desconhecido` no filtro; usuário salvo com `JME` não vê nenhum deles).
+
+Prefixo solto (`J`) não resolve. Usuário salvo com `pops:['JME']` vê o `JME-PE`; recurso de outro POP
+segue `404`/`403`.
+
 ### `GET /api/gestao/clientes`
 
-Query: `pop` (nome, sem diferenciar caixa/acento, ou id), `busca` (nome, CPF, login, rua ou bairro; sem diferenciar caixa/acento), `status` (`ativo|suspenso|cancelado|outros`, sem diferenciar caixa), `cobrado` (`sim|nao`, rótulo da lista do painel), `cursor`, `limite` (1–100, padrão 50). Todos opcionais e combináveis.
+Query: `pop` (nome completo, nome curto ou id — ver **Nome do POP** abaixo), `busca` (nome, CPF, login, rua ou bairro; sem diferenciar caixa/acento), `status` (`ativo|suspenso|cancelado|outros`, sem diferenciar caixa), `cobrado` (`sim|nao`, rótulo da lista do painel), `cursor`, `limite` (1–100, padrão 50). Todos opcionais e combináveis.
 Resposta: `{ clientes:[{ id, id_cliente, nome, cpf, pop, plano, status, login, cobrado_pelo_painel, endereco, vencimento, onu }], proximoCursor, limite, varridos }`. Uma linha por contrato; `id` é o id do contrato. `proximoCursor` é `null` no fim da lista; mande-o de volta em `cursor`.
 - `endereco`: `{ logradouro, numero, bairro }` do contrato (ou do cliente, se o contrato não tem), ou `null`.
 - `vencimento`: dia de vencimento do contrato, ou `null`.
@@ -906,7 +920,7 @@ Dois filtros valem **com ou sem** `pagina` e recortam a lista **antes** de tudo,
 
 | Parâmetro | Valores | O que faz |
 |---|---|---|
-| `pop` | nome (`OURO-PE`), nome curto (`OURO`) ou id do `sgp_pops`, sem caixa/acento | Só ONUs cujo POP (login → contrato, ou a PON, pelo mesmo resolvedor do escopo de acesso) é esse. ONU sem POP conhecido só aparece sem o filtro. Usuário com POP restrito continua vendo só o dele: pedir outro POP devolve lista vazia. |
+| `pop` | nome (`OURO-PE`), nome curto (`OURO`, só se único — ver **Nome do POP**) ou id do `sgp_pops`, sem caixa/acento | Só ONUs cujo POP (login → contrato, ou a PON, pelo mesmo resolvedor do escopo de acesso) é esse. ONU sem POP conhecido só aparece sem o filtro. Usuário com POP restrito continua vendo só o dele: pedir outro POP devolve lista vazia. |
 | `fora` | `1` / `true` | Só ONUs cujo login tem queda aberta agora (ausente na última rodada ou evento sem `voltou_em`), da memória da coleta de rede; sem o coletor no processo, do `sessoes_agora/atual` se lido há ≤ 15 min. A resposta ganha `fora_origem: 'memoria' \| 'espelho' \| 'sem_coleta'` (`sem_coleta` = lista vazia por falta de dado, não por ninguém fora). |
 
 Faixa `critico` desde 08/12/2026: abaixo de −27 dBm (era −28), igual às ONUs críticas de `/api/gestao/rede/onus-criticas`.
@@ -921,7 +935,7 @@ Aviso no WhatsApp (`REDE_ALERTA_ZAP_ENABLED=true`, além da coleta): queda em ma
 
 ### `GET /api/gestao/rede/quedas`
 
-Query: `dia` (`AAAA-MM-DD`, padrão hoje BRT), `pop` (nome, sem diferenciar caixa/acento), `por` (`pon` padrão, `rua`, `pop`), `abertas` (`1`/`true`). Lê `sessoes_eventos where dia == X limit 1000`.
+Query: `dia` (`AAAA-MM-DD`, padrão hoje BRT), `pop` (nome completo, nome curto ou id — ver **Nome do POP**), `por` (`pon` padrão, `rua`, `pop`), `abertas` (`1`/`true`). Lê `sessoes_eventos where dia == X limit 1000`.
 
 Com `abertas=1`: só as quedas **abertas agora** (sem `voltou_em`), de qualquer dia (quem caiu 23:50 não some à meia-noite); `dia` é ignorado e volta `null`. Os ids vêm da memória do coletor se ele roda no processo, senão do `sessoes_agora/atual` (1 leitura), e os docs por `getAll` em lotes de 100 (até 1000). Evento que já voltou ou expirou (`fechado_por`) fica de fora. Agrupamento, `pop` e `rua_provavel` iguais. A resposta ganha `abertas: true`, `origem: 'memoria' | 'memoria_velha' | 'espelho' | 'espelho_velho' | 'sem_coleta'`, `obsoleto` e `lido_em` (hora da foto usada). `obsoleto: true` = a foto tem mais de 15 min (coleta parada ou falhando) ou não existe: o painel deve mostrar "dados velhos". O resultado fica em cache em memória por (foto, `pop`, `por`): muda uma vez por rodada da coleta; `obsoleto` é recalculado a cada chamada.
 
@@ -1241,7 +1255,7 @@ Nada aqui manda WhatsApp, escreve na rede ou no SGP. Toda escrita avisa o SSE co
 |---|---|---|---|
 | GET | `/api/atendimento/config` | `ocorrencia.ver` ou `ocorrencia.abrir` | — devolve `setores`, `tipos`, `classificacoes`, `origens`, `sla` (horas), `prioridades`, `versoes` |
 | PUT | `/api/atendimento/config/:tipo` | `atendimento.configurar` (só acesso total) | `{ versao, itens:[{id,nome,ativo}] }` ou, para `sla`, `{ versao, valores:{critica,alta,normal,baixa} }`. Item não some: `ativo:false` (409 `item_removido`) |
-| GET | `/api/atendimento/ocorrencias` | `ocorrencia.ver` | `status` (ou `em_aberto`), `setor`, `prioridade`, `pop` (id ou nome), `responsavel_id`, `cliente_id`, `contrato_id`, `atrasadas=1`, `limite` (1–200, padrão 50), `cursor` (= `proximo` da página anterior). POP restrito vê só os POPs dele |
+| GET | `/api/atendimento/ocorrencias` | `ocorrencia.ver` | `status` (ou `em_aberto`), `setor`, `prioridade`, `pop` (id, nome completo ou nome curto — ver **Nome do POP**), `responsavel_id`, `cliente_id`, `contrato_id`, `atrasadas=1`, `limite` (1–200, padrão 50), `cursor` (= `proximo` da página anterior). POP restrito vê só os POPs dele |
 | POST | `/api/atendimento/ocorrencias` | `ocorrencia.abrir` | `{ chave, tipo, descricao, contrato_id? , cliente_id?, contato?:{nome,telefone}, origem?, setor?, prioridade?, classificacoes?, obs_interna?, conversa_numero? }` → 201 (200 `repetido` com a mesma chave). POP sai do contrato, nunca do corpo |
 | GET | `/api/atendimento/ocorrencias/:id` | `ocorrencia.ver` | — ocorrência + `eventos` (linha do tempo, até 200) |
 | POST | `/api/atendimento/ocorrencias/:id/status` | `ocorrencia.gerenciar` | `{ versao, status, solucao? (encerrar), motivo? (cancelar) }` |

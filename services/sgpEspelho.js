@@ -578,6 +578,8 @@ async function executar(db, { dataPath, origem = 'manual', agora = Date.now(), c
         try {
             const { itens, semId } = prepararItens(def, lista, cobrados || {});
             const r = await gravarIncremental(db, def.colecao, itens, agoraISO);
+            // POPs mudaram: a lista da porta de acesso (nome curto, issue #11) relê ja.
+            if (def.colecao === 'sgp_pops') require('./popNome').limparCache(db);
             Object.assign(relatorio.fontes[def.fonte], r, semId ? { sem_id: semId } : {});
         } catch (e) {
             relatorio.fontes[def.fonte].erro = true;

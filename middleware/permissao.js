@@ -14,6 +14,7 @@
 const { casarRota, PUBLICA, AUTENTICADO } = require('../config/permissoesRotas');
 const { resolverAcesso, limiteDe, PERMISSOES } = require('../config/papeis');
 const popRede = require('../services/popRede');
+const popNome = require('../services/popNome');
 const sgpRede = require('../services/sgpRede');
 const usuarios = require('../services/usuarios');
 const pedidos = require('../services/pedidosPermissao');
@@ -76,8 +77,6 @@ async function popDaListaPainel(db) {
     return pop;
 }
 
-const semAcento = (v) => String(v ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').trim().toLowerCase();
-
 // ── quem e ──
 
 function atorDe(req) {
@@ -122,27 +121,72 @@ function filtroDePop(req) {
     return req.acesso ? req.acesso.pops : null;
 }
 
-/** pop: string (nome/id) ou { id, docId, nome }. */
-function popPermitido(req, pop) {
+/**
+ * Lista de POPs conhecidos (services/popNome) que a regra do nome curto usa,
+ * guardada no `req`. Falha de leitura = null: so o casamento exato vale (nunca
+ * abre acesso a mais).
+ */
+async function carregarPopsConhecidos(db, req) {
+    if (req.popsConhecidos !== undefined) return req.popsConhecidos;
+    try {
+        req.popsConhecidos = await popNome.carregarPops(db);
+    } catch (e) {
+        console.error('⚠️ POPs conhecidos:', e.message);
+        req.popsConhecidos = null;
+    }
+    return req.popsConhecidos;
+}
+
+/**
+ * pop: string (nome/id) ou { id, docId, nome }. Cada POP do acesso casa pelo
+ * nome completo, id, docId ou pelo nome curto quando ele e unico entre os POPs
+ * conhecidos (issue #11; regra em services/popNome.js). `pops` = a lista
+ * conhecida; padrao a do `req` (carregada na porta para quem tem POP restrito).
+ */
+function popPermitido(req, pop, pops = req.popsConhecidos) {
     const filtro = filtroDePop(req);
     if (filtro === null) return true;
     if (!pop) return false;
-    const candidatos = typeof pop === 'object' ? [pop.nome, pop.id, pop.docId] : [pop];
-    const meus = new Set(filtro.map(semAcento));
-    return candidatos.some((c) => c !== undefined && c !== null && meus.has(semAcento(c)));
+    return filtro.some((f) => popNome.casaPop(f, pop, pops));
+}
+
+/**
+ * Tudo que identifica os POPs do acesso nos registros gravados (nome completo,
+ * id, docId, e o valor guardado no usuario), para consulta `in`. null = todos.
+ */
+function popsDoFiltro(req, pops = req.popsConhecidos) {
+    const filtro = filtroDePop(req);
+    if (filtro === null) return null;
+    const saida = new Set();
+    for (const f of filtro) {
+        saida.add(String(f));
+        const p = popNome.resolverPop(f, pops);
+        if (p) for (const v of [p.nome, p.id, p.docId]) if (v !== null && v !== undefined && v !== '') saida.add(String(v));
+    }
+    return [...saida];
 }
 
 /**
  * POP de uma lista: devolve { pop } ou { status, corpo }. `?pop=` fora do
  * acesso = 403; sem `?pop=` e com um POP so, usa ele; com varios, pede o POP.
+ * Para quem tem POP restrito, o `pop` devolvido e o docId MARCADO
+ * (popNome.marcarDocId: a consulta de baixo acha por docId so) do POP RESOLVIDO na
+ * lista da porta (issue #11): a consulta de baixo recebe exatamente o POP que
+ * foi conferido, nunca o texto (curto) para resolver de novo noutra lista.
+ * Sem lista (ilegivel/acima do teto), so o exato, como antes.
  */
 function popParaLista(req, pop) {
     const filtro = filtroDePop(req);
     if (filtro === null) return { pop };
-    if (pop !== undefined && pop !== null && String(pop).trim() !== '') {
-        return popPermitido(req, pop) ? { pop } : { status: 403, corpo: { erro: 'POP fora do seu acesso', codigo: 'pop_negado' } };
-    }
-    if (filtro.length === 1) return { pop: filtro[0] };
+    const pops = req.popsConhecidos;
+    const negado = { status: 403, corpo: { erro: 'POP fora do seu acesso', codigo: 'pop_negado' } };
+    const conferido = (valor) => {
+        if (!Array.isArray(pops) || !pops.length) return popPermitido(req, valor, null) ? { pop: valor } : negado;
+        const achado = popNome.resolverPop(valor, pops);
+        return achado && popPermitido(req, achado, pops) ? { pop: popNome.marcarDocId(achado.docId) } : negado;
+    };
+    if (pop !== undefined && pop !== null && String(pop).trim() !== '') return conferido(pop);
+    if (filtro.length === 1) return conferido(filtro[0]);
     if (!filtro.length) return { status: 403, corpo: { erro: 'Nenhum POP liberado para você', codigo: 'pop_negado' } };
     return { status: 400, corpo: { erro: 'Escolha um POP', codigo: 'pop_obrigatorio', pops: filtro } };
 }
@@ -335,6 +379,10 @@ function criarExigirPermissao(obterDb) {
 
         const reservas = [];
         try {
+            // Nome curto do POP (issue #11): a lista conhecida, antes de qualquer
+            // checagem de POP deste pedido e do handler.
+            if (filtroDePop(req) !== null) await carregarPopsConhecidos(db, req);
+
             // Lista dos ~70 clientes (e o resto do painel) = POP JME, por nome ou id.
             if (filtroDePop(req) !== null && daListaPainel(req.path)
                 && !popPermitido(req, await popDaListaPainel(db))) {
@@ -636,7 +684,7 @@ async function filtrarPorPop(req, itens, popDe) {
 
 module.exports = {
     criarCarregarUsuario, criarExigirPermissao, criarAuditarEscrita, criarAuditarNegado,
-    filtroDePop, popPermitido, popParaLista, popDoContrato, popDoAlvoDeRede, temPermissao, semDinheiro, semDinheiroSgp,
+    filtroDePop, popPermitido, popParaLista, popsDoFiltro, carregarPopsConhecidos, popDoContrato, popDoAlvoDeRede, temPermissao, semDinheiro, semDinheiroSgp,
     podeVerDinheiro, popRestrito, negarSeRestrito, filtrarPorPop, chaveDoAlvo, semValores, popDaListaPainel, enriquecerAlvo,
     PREFIXOS_LISTA_PAINEL, EXATOS_LISTA_PAINEL, daListaPainel, PERMISSOES,
     _limparCachePopPainel: () => { cachePopPainel = { nome: null, ate: 0, pop: null }; },

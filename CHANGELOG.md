@@ -5,6 +5,12 @@ Todas as mudanças relevantes deste projeto. Formato baseado em
 
 ## [Não lançado]
 
+## [1.21.1] - 2026-12-10
+
+### Corrigido
+
+- POP pelo nome curto (`JME` → `JME-PE`) nas checagens de escopo: fila de ocorrências com `?pop=`, usuário restrito salvo com nome curto, listas de gestão, rede, fttx e auditoria. Regra única em `services/popNome.js`; nome curto ambíguo não libera nada (#11)
+
 ## [1.21.0] - 2026-12-10
 
 ### Adicionado
