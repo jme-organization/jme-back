@@ -1152,11 +1152,12 @@ Não é rota HTTP: é um assistente dentro do WhatsApp (`services/iaWhatsapp/`).
   |---|---|---|
   | `onusSemAutorizacao` | `fttxService.listarNaoAutorizadas` (`POST /api/fttx/nao-autorizadas`), ~13 s na OLT, 1 ida por minuto | `filtrarPorPop` pela PON |
   | `foraAgora` / `quedasDoDia` | `gestao/rede.listarQuedas` (`GET /api/gestao/rede/quedas`, `abertas=1` ou `dia`) | `popParaLista` |
-  | `clientesPorSituacao` | `vencidos`/`inadimplentes`/`bloqueados`/`promessa`: `clientes.status` (lista do painel, como o dashboard); `suspensos`: `gestao/clientes.listarClientes` + `contagemClientes` | POP da lista do painel / `popParaLista` |
+  | `clientesPorSituacao` | `vencidos`/`inadimplentes`/`bloqueados`/`promessa`: `clientes.status` (lista do painel); inadimplente = régua do alerta do dashboard (`statusService.inadimplentePeloDashboard`: hoje passou mais de 3 dias do dia de vencimento); `suspensos`: `gestao/clientes.listarClientes` + `contagemClientes` | POP da lista do painel / `popParaLista` |
   | `promessasPagamento` | `promessas` pendentes (consulta de `GET /api/promessas`) + `promessaService.normalizarDataPromessa` | POP da lista do painel |
   | `ocorrenciasAbertas` / `ordensServicoAbertas` | `atendimento/ocorrencias.listar` e `atendimento/os.listar` (`em_aberto`); desligadas (`ATENDIMENTO_V2_ENABLED`/`OS_ENABLED`) = a ferramenta avisa | `popIds` do acesso |
   | `numerosDoPainel` | `gestao/metricas.metricasPainel` + `recortarMetricas` (`GET /api/gestao/metricas`) | mesmo recorte de POP e dinheiro |
 
+  POP pelo nome ("JME", "OURO-PE", id) segue a regra única de `services/popNome.js`, com a lista `carregarPopsConhecidos` da porta.
   Resposta compacta: total + primeira página (20, `proximo_cursor` para a próxima), só os campos que o modelo usa; nunca CPF,
   senha nem telefone. Cada resultado fica de 1 a 5 min em memória por (ferramenta, escopo, filtro), para não reler o Firestore.
 - **Variáveis (`.env`, nunca no repo):** `IA_WHATSAPP_ENABLED`, `ANTHROPIC_API_KEY`, `IA_TETO_USD` (padrão 90). Modelo: `claude-sonnet-5-5`.
