@@ -4,13 +4,17 @@
 
 const auditoria = require('../services/auditoria');
 const { falhou } = require('../helpers/erroHttp');
+const escopo = require('../middleware/permissao');
 
 const texto = (v) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, 120) : undefined);
 
 module.exports = function setupRotasAuditoria(app, ctx) {
     const db = () => ctx.db;
     const verTudo = (req) => Boolean(req.acesso?.acessoTotal || req.acesso?.permissoes?.has('auditoria.ver_tudo'));
-    const popsDe = (req) => (verTudo(req) ? null : req.acesso?.pops ?? null);
+    // POPs do usuario como o registro os grava (nome completo/id), alem do valor
+    // guardado nele: usuario salvo com o nome curto ("JME") ve os registros de
+    // "JME-PE" (issue #11; regra unica em services/popNome.js).
+    const popsDe = (req) => (verTudo(req) ? null : escopo.popsDoFiltro(req));
 
     const responder = async (req, res, filtro) => {
         try {
