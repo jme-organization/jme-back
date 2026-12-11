@@ -238,12 +238,16 @@ cobrança (`clientes`), já. Permissão `cobranca.disparar`. O texto é montado 
 `services/cobrancaIndividual.js` (`montarCobrancaIndividual`), a mesma função que a ação `cobrarAgora`
 da IA usa para mostrar o texto no resumo.
 
-**Body**: `{ "offset": 0, "texto_hash": "<sha256>" }` — `offset` opcional (o painel manda o último da
-config do cliente, ou 0); `texto_hash` opcional (só a IA manda): hash do texto mostrado na confirmação.
+**Body**: `{ "offset": 0, "texto_hash": "<sha256>", "chave": "ia-<id>" }` — `offset` opcional (o painel manda
+o último da config do cliente, ou 0). Só a IA manda os outros dois: `texto_hash` (hash do número + texto
+mostrados na confirmação) e `chave` (8–100 `[A-Za-z0-9_.:-]`): a tentativa é reservada em
+`log_cobrancas/individual-<chave>` (`status: 'enviando'`, `origem: 'ia'`) numa transação **antes** de enviar e
+vira `enviado` ou `falha`; a mesma chave de novo = 409 `ja_tentada`, nada sai. Sem `chave` (o botão), tudo como antes.
 
 **Respostas**: 200 `{ ok: true, comTituloSgp, chavesEnviadas }`; 404 cliente fora da lista; 409
 `fora_do_ciclo` (cancelado/bloqueado); 400 `Cliente sem telefone`; 409 `texto_mudou` (veio `texto_hash`
-e o texto de agora é outro — título do SGP atualizou — e **nada é enviado**); 502 falha no envio.
+e o número ou o texto de agora é outro — título do SGP atualizou — e **nada é enviado**); 409 `ja_tentada`;
+400 `chave_invalida`; 502 falha no envio.
 
 ---
 
@@ -1405,8 +1409,8 @@ segue só consultando, as rotas de confirmar/cancelar respondem 503 `ia_acoes_de
 | Baixa (`proporBaixa`) | `POST /api/clientes/:id/historico/:ref/pagar` com `{ forma_pagamento }` (ref `MM/AAAA` codificado, igual ao botão) | `baixar` + limite `baixar.retroativo_dias` | só cliente da lista de cobrança, não cancelado; só o **mês atual ou o anterior** (calendário BRT); mês já pago/isento = recusa; forma: `pix`, `dinheiro`, `cartão`, `boleto`, `carnê`. **Valor nunca vai no corpo**: a rota tira do contrato |
 | Promessa (`proporPromessa`) | `POST /api/promessas` com `{ cliente_id, nome, numero, data_promessa }` | `promessa.gerenciar` | só cliente da lista de cobrança; data de hoje até 30 dias. Sempre com `cliente_id` |
 | Ocorrência (`proporOcorrencia`) | `POST /api/atendimento/ocorrencias` com `{ chave: 'ia-<id>', contrato_id, tipo, descricao[, origem] }` | `ocorrencia.abrir` | cliente da cópia do SGP; vários contratos = a IA pergunta qual; contrato tem que existir em `cad_contratos`; `ATENDIMENTO_V2_ENABLED` desligado = recusa |
-| Gerar OS (`proporGerarOs`, tipo `gerarOs`, #25) | `POST /api/atendimento/ocorrencias/:id/os` com `{ chave: 'ia-<id>', motivo[, tecnico_id][, data, janela[, hora]] }` | `os.despachar` (+ POP da ocorrência e equipe, na porta e no serviço) | `OS_ENABLED` desligada = recusa `os_desligada`, sem pendente; ocorrência pelo **protocolo** (ou id) dito pela pessoa, em aberto e com contrato; motivo da lista da OS dito na mensagem atual ("visita" não é motivo); agenda opcional: dia (hoje até 180 dias, "dia N" ambíguo = `data_ambigua`) + período (`manha`/`tarde`/hora) na mensagem atual + técnico (usuário ativo que executa OS, um só com o nome dito) |
-| Cobrar agora (`proporCobrarAgora`, tipo `cobrarAgora`, #25) | `POST /api/clientes/:id/cobrar-individual` com `{ offset, texto_hash }` (offset igual ao do botão) | `cobranca.disparar` | só cliente da lista de cobrança (no SGP mas fora da lista = `fora_da_lista`); fora do ciclo e sem telefone recusam **com a mesma mensagem do botão**; o resumo traz **o texto exato** que o cliente vai receber (e a 2ª mensagem do PIX, se houver), montado pela mesma função da rota; texto mudou até o SIM = 409 `texto_mudou` e nada sai; resumo longo demais para o WhatsApp = `texto_longo` (pelo painel) |
+| Gerar OS (`proporGerarOs`, tipo `gerarOs`, #25) | `POST /api/atendimento/ocorrencias/:id/os` com `{ chave: 'ia-<id>', motivo[, tecnico_id][, data, janela[, hora]] }` | `os.despachar` (+ POP da ocorrência e equipe, na porta e no serviço) | `OS_ENABLED` desligada = recusa `os_desligada`, sem pendente; ocorrência pelo **protocolo** (ou id) dito pela pessoa, em aberto e com contrato; motivo da lista da OS dito na mensagem atual ("visita" não é motivo; dois motivos = `motivo_ambiguo`, a IA pergunta); agenda opcional: dia (hoje até 180 dias, "dia N" ambíguo = `data_ambigua`) + período na mensagem atual ("de manhã", "pela manhã", "à tarde", "de tarde" ou a hora; "mais tarde" não é período) + técnico (usuário ativo que executa OS, um só com o nome dito) |
+| Cobrar agora (`proporCobrarAgora`, tipo `cobrarAgora`, #25) | `POST /api/clientes/:id/cobrar-individual` com `{ offset, texto_hash }` (offset igual ao do botão) | `cobranca.disparar` | só cliente da lista de cobrança (no SGP mas fora da lista = `fora_da_lista`); fora do ciclo e sem telefone recusam **com a mesma mensagem do botão**; mês atual pago/isento = `ja_pago`; já cobrado hoje no número (`log_cobrancas`, menos `falha`) = `ja_cobrado_hoje`; o resumo traz o número mascarado (`(81) 9····-0101`) e **o texto exato** que o cliente vai receber (e a 2ª mensagem do PIX, se houver), montado pela mesma função da rota; número ou texto mudou até o SIM = 409 `texto_mudou` e nada sai; vai com `chave: 'ia-<id>'` (repetir nunca cobra duas vezes) e espera até 120 s; **5xx também vira `incerta`** (a mensagem pode ter saído); "Feito" e alerta ao dono usam um resumo curto, sem o texto do PIX; resumo longo demais para o WhatsApp = `texto_longo` (pelo painel) |
 
 - **Quem:** permissão nova `ia.agir` — só acesso total (dono/administrador), **não pedível**, nunca avulsa.
   A permissão da ação em si é conferida **de novo na execução**, pela porta da rota, com o acesso
