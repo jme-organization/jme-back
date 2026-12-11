@@ -89,6 +89,30 @@ async function listarDoCliente(db, id, { lim, cursor, pops }) {
     return { itens, proximo };
 }
 
+const LOTE_IN = 30;   // teto do operador `in` do Firestore
+
+/**
+ * Registros dos POPs do usuario, `where pop in` em lotes de 30 (issue #11: os
+ * POPs do usuario saem expandidos — curto, nome completo, id —, entao a lista
+ * passa de 30 com menos POPs). Juntados por `quando` desc; cursor seguro como o
+ * de listarDoCliente: lote cheio = corte no `quando` do ultimo item da pagina.
+ */
+async function listarPorPops(base, pops, { lim, cursor }) {
+    const lotes = [];
+    for (let i = 0; i < pops.length; i += LOTE_IN) lotes.push(pops.slice(i, i + LOTE_IN));
+    const snaps = await Promise.all(lotes.map((lote) => {
+        let q = base.where('pop', 'in', lote).orderBy('quando', 'desc');
+        if (cursor) q = q.startAfter(String(cursor));
+        return q.limit(lim).get();
+    }));
+    const porId = {};
+    for (const snap of snaps) for (const d of snap.docs) porId[d.id] = { id: d.id, ...d.data() };
+    const todos = Object.values(porId).sort((x, y) => String(y.quando).localeCompare(String(x.quando)) || (x.id < y.id ? -1 : 1));
+    const itens = todos.slice(0, lim);
+    const cheia = snaps.some((s) => s.docs.length === lim) || todos.length > lim;
+    return { itens, proximo: cheia && itens.length ? itens[itens.length - 1].quando : null };
+}
+
 /**
  * Lista paginada (50 por pagina, cursor = `quando` do ultimo). Um filtro por vez
  * (cada um tem indice composto com `quando desc` em firestore.indexes.json).
@@ -103,7 +127,7 @@ async function listar(db, { filtro = {}, limite = 50, cursor = null, pops = null
     for (const [k, v] of usados) q = q.where(FILTROS[k], '==', String(v));
     if (pops) {
         if (!pops.length) return { itens: [], proximo: null };
-        if (!usados.length) q = q.where('pop', 'in', pops.slice(0, 30));
+        if (!usados.length) return listarPorPops(q, [...new Set(pops.map(String))], { lim, cursor });
     }
     q = q.orderBy('quando', 'desc');
     if (cursor) q = q.startAfter(String(cursor));
