@@ -29,6 +29,7 @@ const MAX_ONUS = 40;
 const LIMITE_LISTA_PAINEL = 500;
 const LIMITE_PROMESSAS = 200;
 const MAX_MEMO = 60;
+const TTL_FALHA = 30_000;
 const TTL = Object.freeze({ onus: 60_000, rede: 60_000, lista: 120_000, sgp: 300_000, atendimento: 60_000 });
 
 const SITUACOES = ['vencidos', 'inadimplentes', 'bloqueados', 'promessa', 'suspensos'];
@@ -76,8 +77,9 @@ const DEFINICOES = Object.freeze([
     {
         name: 'clientesPorSituacao',
         description: 'Lista paginada de clientes por situacao: "vencidos" (lista de cobranca do painel, pendente e o dia '
-            + 'de hoje ja passou do dia de vencimento), "inadimplentes" (pendente e hoje passou MAIS DE 3 DIAS do dia de '
-            + 'vencimento: a mesma regua do alerta de inadimplentes do painel), "bloqueados" (bloqueados no painel), '
+            + 'de HOJE DO MES ATUAL ja passou do dia de vencimento), "inadimplentes" (pendente e o dia de hoje do mes atual '
+            + 'passou MAIS DE 3 DIAS do dia de vencimento: a mesma regua do alerta de inadimplentes do painel, que compara '
+            + 'so o dia do mes corrente), "bloqueados" (bloqueados no painel), '
             + '"promessa" (em promessa de pagamento) ou "suspensos" (contratos suspensos no SGP, todos os POPs). Devolve '
             + 'o TOTAL e so a primeira pagina; para a proxima, passe o `cursor` devolvido.',
         input_schema: {
@@ -112,6 +114,7 @@ const DEFINICOES = Object.freeze([
             properties: {
                 atrasadas: { type: 'boolean', description: 'so as que passaram do prazo' },
                 pop: { type: 'string', description: 'opcional: nome do POP' },
+                cursor: { type: 'string', description: 'opcional: o `proximo_cursor` da pagina anterior' },
             },
             additionalProperties: false,
         },
@@ -122,15 +125,18 @@ const DEFINICOES = Object.freeze([
             + 'Use para "OS abertas", "o que o tecnico tem pra fazer". Se as OS estiverem desligadas, avisa.',
         input_schema: {
             type: 'object',
-            properties: { pop: { type: 'string', description: 'opcional: nome do POP' } },
+            properties: {
+                pop: { type: 'string', description: 'opcional: nome do POP' },
+                cursor: { type: 'string', description: 'opcional: o `proximo_cursor` da pagina anterior' },
+            },
             additionalProperties: false,
         },
     },
     {
         name: 'numerosDoPainel',
         description: 'Numeros do painel por POP e no total: online, ativos, suspensos, inadimplentes (vencido ha mais de '
-            + '5 dias no SGP), valor vencido, recebido no mes, quedas hoje e ONUs com sinal critico. Use para "como ta a '
-            + 'base", "quantos online", "quanto entrou no mes".',
+            + '5 dias no SGP), valor vencido e recebido no mes. Use para "como ta a base", "quantos online", "quanto '
+            + 'entrou no mes". Quedas: use quedasDoDia.',
         input_schema: { type: 'object', properties: {}, additionalProperties: false },
     },
 ]);
@@ -142,6 +148,9 @@ const DEFINICOES = Object.freeze([
 const ACESSO_NENHUM = Object.freeze({ acessoTotal: false, ehDono: false, papeis: [], permissoes: new Set(), limites: {}, pops: [] });
 const texto = (v) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
 const corta = (v, n = 120) => (typeof v === 'string' ? v.slice(0, n) : v ?? null);
+// Texto livre (descricao) pode trazer CPF/telefone: sequencia de 8+ digitos (com
+// ponto, traco, barra ou espaco entre eles) vira [numero].
+const semNumeroLongo = (v) => (typeof v === 'string' ? v.replace(/\d(?:[\s./-]?\d){7,}/g, '[numero]') : v);
 const diaBrt = (ms) => new Date(ms - 3 * 60 * 60 * 1000).toISOString().slice(0, 10);
 
 function lerCursor(c) {
@@ -190,10 +199,11 @@ function criarFerramentasPainel({ db, agora = () => Date.now(), deps = {} }) {
         const m = memo.get(chave);
         if (m && m.ate > agora()) return m.valor;
         const valor = await fn();
-        // Falha (null) e erro de validacao nao ficam guardados: a proxima pergunta tenta de novo.
-        if (valor === null || valor === undefined || valor.erro) return valor;
-        if (memo.size >= MAX_MEMO) memo.clear();
-        memo.set(chave, { ate: agora() + ttl, valor });
+        // Falha (null) e erro ficam so TTL_FALHA: a IA nao martela o SGP/OLT fora do ar.
+        const falhou = valor === null || valor === undefined || Boolean(valor.erro);
+        if (memo.has(chave)) memo.delete(chave);
+        else if (memo.size >= MAX_MEMO) memo.delete(memo.keys().next().value);   // sai so a mais antiga
+        memo.set(chave, { ate: agora() + (falhou ? TTL_FALHA : ttl), valor });
         return valor;
     }
 
@@ -227,15 +237,22 @@ function criarFerramentasPainel({ db, agora = () => Date.now(), deps = {} }) {
         const resolver = await d.popRede.resolvedorCompartilhado(db);
         const popDe = (o) => resolver.pon(o.slot, o.pon, null);
         // Mesmo filtro da rota: ONU esperando nao tem cliente, o POP e o da PON.
-        const doEscopo = await escopo.filtrarPorPop(req, todas, popDe);
         const filtro = texto(pop);
+        // POP pedido que a regra unica nao resolve = erro, nunca "total 0".
+        if (filtro) {
+            const alvo = d.popNome.resolverPop(filtro, req.popsConhecidos);
+            if (!alvo) return { erro: 'POP desconhecido' };
+            if (!escopo.popPermitido(req, alvo, req.popsConhecidos)) return respostaDoEscopo({ status: 403 });
+        }
+        const doEscopo = await escopo.filtrarPorPop(req, todas, popDe);
         const lista = [];
         for (const o of doEscopo) {
             const p = await popDe(o).catch(() => null);
             // `pop` pedido: a mesma regra do `?pop=` de /api/fttx/onus (nome, id ou curto unico).
             if (filtro && !d.fttxLista.casaPop(p, filtro, req.popsConhecidos)) continue;
             lista.push({
-                serial: String(o.serial ?? o.sn ?? o.phy_addr ?? o.id ?? '') || null,
+                // O painel (NaoAutorizadas.jsx) le `phy_addr`: ele primeiro.
+                serial: String(o.phy_addr ?? o.phyAddr ?? o.serial ?? o.sn ?? '') || null,
                 porta: `0/${o.slot ?? '?'}/${o.pon ?? '?'}`,
                 slot: o.slot ?? null,
                 pon: o.pon ?? null,
@@ -327,7 +344,7 @@ function criarFerramentasPainel({ db, agora = () => Date.now(), deps = {} }) {
                 total: cont?.por_status?.suspenso ?? null,
                 clientes: (lista.clientes || []).map((c) => ({
                     contrato: c.id, nome: c.nome, pop: c.pop, plano: c.plano, login: c.login,
-                    bairro: c.endereco?.bairro ?? null, rua: c.endereco?.logradouro ?? null,
+                    bairro: c.endereco?.bairro ?? null,
                 })),
                 proximo_cursor: lista.proximoCursor || null,
             };
@@ -417,20 +434,23 @@ function criarFerramentasPainel({ db, agora = () => Date.now(), deps = {} }) {
         throw e;
     };
 
-    async function ocorrenciasAbertas({ atrasadas = false, pop } = {}, contexto) {
+    async function ocorrenciasAbertas({ atrasadas = false, pop, cursor } = {}, contexto) {
         if (!d.ocorrencias.ligado()) return { desligado: true, aviso: 'O atendimento novo (ocorrencias) esta desligado no servidor (ATENDIMENTO_V2_ENABLED).' };
         const req = await reqDe(contexto);
         const pp = await popsDoAtendimento(req, pop);
         if (pp.erro) return { erro: pp.erro };
         if (pp.negado) return respostaDoEscopo({ status: 403 });
-        const filtros = { status: 'em_aberto', limite: PAGINA, ...(atrasadas ? { atrasadas: true } : {}), ...(pp.pop_id ? { pop_id: pp.pop_id } : {}) };
+        const filtros = {
+            status: 'em_aberto', limite: PAGINA, ...(atrasadas ? { atrasadas: true } : {}),
+            ...(pp.pop_id ? { pop_id: pp.pop_id } : {}), ...(texto(cursor) ? { cursor: texto(cursor) } : {}),
+        };
         const r = await lembrar(`oc:${chaveEscopo(req)}:${JSON.stringify(filtros)}`, TTL.atendimento, () =>
             d.ocorrencias.criarOcorrencias({ db, agora, popPorId: d.popRede.popPorId }).listar(filtros, { popIds: pp.popIds }))
             .catch(erroDoAtendimento);
         if (r.erro) return r;
         return {
             mostrando: r.itens.length,
-            tem_mais: Boolean(r.proximo),
+            proximo_cursor: r.proximo || null,
             ocorrencias: r.itens.map((o) => ({
                 protocolo: o.protocolo ?? null,
                 status: o.status,
@@ -443,25 +463,25 @@ function criarFerramentasPainel({ db, agora = () => Date.now(), deps = {} }) {
                 criada_em: o.criada_em ?? null,
                 prazo_em: o.prazo_em ?? null,
                 atrasada: Boolean(o.atrasada),
-                descricao: corta(o.descricao),
+                descricao: semNumeroLongo(corta(o.descricao)),
             })),
         };
     }
 
-    async function ordensServicoAbertas({ pop } = {}, contexto) {
+    async function ordensServicoAbertas({ pop, cursor } = {}, contexto) {
         if (!d.os.ligado()) return { desligado: true, aviso: 'As ordens de servico estao desligadas no servidor (OS_ENABLED).' };
         const req = await reqDe(contexto);
         const pp = await popsDoAtendimento(req, pop);
         if (pp.erro) return { erro: pp.erro };
         if (pp.negado) return respostaDoEscopo({ status: 403 });
-        const filtros = { status: 'em_aberto', limite: PAGINA, ...(pp.pop_id ? { pop_id: pp.pop_id } : {}) };
+        const filtros = { status: 'em_aberto', limite: PAGINA, ...(pp.pop_id ? { pop_id: pp.pop_id } : {}), ...(texto(cursor) ? { cursor: texto(cursor) } : {}) };
         const r = await lembrar(`os:${chaveEscopo(req)}:${JSON.stringify(filtros)}`, TTL.atendimento, () =>
             d.os.criarOs({ db, agora, popPorId: d.popRede.popPorId }).listar(filtros, { popIds: pp.popIds }))
             .catch(erroDoAtendimento);
         if (r.erro) return r;
         return {
             mostrando: r.itens.length,
-            tem_mais: Boolean(r.proximo),
+            proximo_cursor: r.proximo || null,
             ordens: r.itens.map((o) => ({
                 numero: o.numero ?? null,
                 status: o.status,
@@ -472,7 +492,7 @@ function criarFerramentasPainel({ db, agora = () => Date.now(), deps = {} }) {
                 tecnico: o.tecnico_nome ?? null,
                 agenda_data: o.agenda_data ?? null,
                 atrasada: Boolean(o.atrasada),
-                descricao: corta(o.descricao),
+                descricao: semNumeroLongo(corta(o.descricao)),
             })),
         };
     }
@@ -484,7 +504,7 @@ function criarFerramentasPainel({ db, agora = () => Date.now(), deps = {} }) {
         const m = d.recortarMetricas(req, await d.metricas.metricasPainel(db, { agora: agora() }));
         const linha = (p) => {
             const o = {};
-            for (const k of ['nome', 'online', 'ativos', 'suspensos', 'contratos', 'inadimplentes', 'valor_vencido', 'recebido_mes', 'pagamentos_mes', 'quedas_hoje', 'onus_criticas']) {
+            for (const k of ['nome', 'online', 'ativos', 'suspensos', 'contratos', 'inadimplentes', 'valor_vencido', 'recebido_mes', 'pagamentos_mes']) {
                 if (p && p[k] !== undefined) o[k] = p[k];
             }
             return o;
@@ -492,8 +512,9 @@ function criarFerramentasPainel({ db, agora = () => Date.now(), deps = {} }) {
         return {
             pops: (m.pops || []).map(linha),
             totais: linha(m.totais),
-            ...(m.quedas_hoje !== undefined ? { quedas_hoje: m.quedas_hoje } : {}),
-            ...(m.onus_criticas !== undefined ? { onus_criticas: m.onus_criticas } : {}),
+            // Quedas/sinal nao saem daqui (dependem da coleta de rede): o modelo usa quedasDoDia.
+            sem_dado: m.sem_dado || [],
+            aviso: 'Quedas e ONUs com sinal critico nao estao disponiveis nesta ferramenta: para quedas use quedasDoDia.',
             online_origem: m.online_origem ?? 'copia',
             online_em: m.online_em ?? m.sessoes_em ?? null,
             copia_em: m.copia_em ?? null,

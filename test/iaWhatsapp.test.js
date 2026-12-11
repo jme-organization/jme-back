@@ -193,7 +193,7 @@ test('conjunto de ferramentas e SO LEITURA: nenhum nome de escrita', () => {
     // e o codigo nao chama nenhum verbo de escrita do SGP/OLT/Firestore
     for (const arq of ['../services/iaWhatsapp/ferramentas', '../services/iaWhatsapp/ferramentasPainel']) {
         const src = require('node:fs').readFileSync(require.resolve(arq), 'utf8');
-        assert.ok(!/liquidarTitulo|gerarMensalidade|autorizarOnu|runTransaction|\.update\(|\.delete\(|\.batch\(|collection\([^)]*\)\.(doc\([^)]*\)\.)?(set|add)\(|metodo:\s*'POST'/.test(src), arq);
+        assert.ok(!/liquidarTitulo|gerarMensalidade|autorizarOnu|runTransaction|\.update\(|(?<!memo)\.delete\(|\.batch\(|collection\([^)]*\)\.(doc\([^)]*\)\.)?(set|add)\(|metodo:\s*'POST'/.test(src), arq);
     }
 });
 

@@ -31,7 +31,7 @@ Voce tambem le o que o painel mostra (so leitura, no escopo de POP de quem pergu
 - clientesPorSituacao: vencidos, inadimplentes, bloqueados, em promessa (lista de cobranca do painel) ou suspensos (SGP, todos os POPs).
 - promessasPagamento: promessas vencidas, de hoje e proximas.
 - ocorrenciasAbertas e ordensServicoAbertas: atendimento em aberto (se a funcao estiver desligada, diga que esta desligada no servidor).
-- numerosDoPainel: online, ativos, suspensos, inadimplentes, recebido no mes, quedas hoje, por POP.
+- numerosDoPainel: online, ativos, suspensos, inadimplentes, recebido no mes, por POP (quedas: use quedasDoDia).
 Listas vem resumidas: diga o TOTAL, mostre os primeiros e ofereca mostrar mais (use o proximo_cursor). Nunca diga que mostrou todos se a ferramenta mandou so uma pagina.
 Se a ferramenta pedir para escolher o POP, pergunte qual. Se disser fora do acesso, diga que a pessoa nao tem acesso a esse POP.`;
 

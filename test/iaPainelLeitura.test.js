@@ -29,7 +29,8 @@ const SERIAL_A = '48575443000000AA';
 const SERIAL_B = '48575443000000BB';
 
 // ── SGP/OLT falsos: registram TODA chamada, para provar que nada escreve ──
-function fttxFalso(lista = [{ serial: SERIAL_A, slot: 1, pon: 1 }, { serial: SERIAL_B, slot: 2, pon: 3 }]) {
+// Formato do SGP: o serial vem em `phy_addr` (e o que o painel, NaoAutorizadas.jsx, le).
+function fttxFalso(lista = [{ phy_addr: SERIAL_A, slot: 1, pon: 1 }, { phy_addr: SERIAL_B, slot: 2, pon: 3 }]) {
     const chamadas = [];
     const alvo = {
         fttxAtivo: () => true,
@@ -109,7 +110,7 @@ function seed() {
             t2: { clienteContrato: 'k99', status: 'pago', dataPagamento: '2026-12-05', valorPago: 99.9 },
         },
         atd_ocorrencias: {
-            o1: { protocolo: '2026-0001', status: 'aberta', em_aberto: true, pop_id: '1', pop: 'JME', cliente_nome: 'Fulano', prioridade: 'alta', setor: 'suporte', criada_em: '2026-12-20T10:00:00Z', prazo_em: '2026-12-20T12:00:00Z', contato: { telefone: '81999990000' } },
+            o1: { protocolo: '2026-0001', status: 'aberta', em_aberto: true, pop_id: '1', pop: 'JME', cliente_nome: 'Fulano', prioridade: 'alta', setor: 'suporte', descricao: 'Liga no 81 99999-0000, CPF 123.456.789-00, sem sinal desde 10h', criada_em: '2026-12-20T10:00:00Z', prazo_em: '2026-12-20T12:00:00Z', contato: { telefone: '81999990000' } },
             o2: { protocolo: '2026-0002', status: 'aberta', em_aberto: true, pop_id: '2', pop: 'OURO', cliente_nome: 'Beltrano', criada_em: '2026-12-20T11:00:00Z', prazo_em: '2026-12-21T12:00:00Z' },
         },
         atd_os: {
@@ -233,6 +234,70 @@ describe('Funcionalidade: Assistente le o painel', () => {
 });
 
 describe('ferramentas do painel: detalhes', () => {
+    test('revisao: POP que nao resolve = erro (nunca total 0); serial de phy_addr', async () => {
+        assert.deepStrictEqual(await rodar('onusSemAutorizacao', { pop: 'NAOEXISTE' }), { erro: 'POP desconhecido' });
+        assert.strictEqual((await rodar('onusSemAutorizacao', { pop: 'JME' }, SO_OURO)).fora_do_acesso, true);
+        const f = criarFerramentas({ db, sgp, olt, agora: () => AGORA, painel: { fttx: fttxFalso([{ phyAddr: 'X1', serial: 'nao', slot: 1, pon: 1 }]).stub } });
+        assert.strictEqual(JSON.parse(await f.executar('onusSemAutorizacao', {}, { acesso: ADMIN })).onus[0].serial, 'X1');
+    });
+
+    test('revisao: descricao mascara 8+ digitos; suspensos sem rua', async () => {
+        const bruto = await ferr.executar('ocorrenciasAbertas', {}, { acesso: ADMIN });
+        assert.doesNotMatch(bruto, /99999|456\.789/);
+        assert.match(bruto, /Liga no \[numero\], CPF \[numero\], sem sinal desde 10h/);
+        const s = await rodar('clientesPorSituacao', { situacao: 'suspensos' });
+        assert.ok(s.clientes.every((c) => !('rua' in c) && 'bairro' in c));
+    });
+
+    test('revisao: ocorrencias e OS paginam por cursor', async () => {
+        const extra = {};
+        for (let i = 0; i < 25; i++) extra[`x${String(i).padStart(2, '0')}`] = { protocolo: `P${i}`, status: 'aberta', em_aberto: true, pop_id: '1', criada_em: `2026-12-19T${String(i % 24).padStart(2, '0')}:00:00Z` };
+        db = criarFirestoreFalso({ ...seed(), atd_ocorrencias: extra });
+        ferr = criarFerramentas({ db, sgp, olt, agora: () => AGORA, painel: { fttx: fttx.stub } });
+        const p1 = await rodar('ocorrenciasAbertas');
+        assert.strictEqual(p1.ocorrencias.length, 20);
+        assert.ok(p1.proximo_cursor);
+        const p2 = await rodar('ocorrenciasAbertas', { cursor: p1.proximo_cursor });
+        assert.strictEqual(p2.ocorrencias.length, 5);
+        assert.strictEqual(p2.proximo_cursor, null);
+        assert.strictEqual(new Set([...p1.ocorrencias, ...p2.ocorrencias].map((o) => o.protocolo)).size, 25);
+        assert.ok('proximo_cursor' in (await rodar('ordensServicoAbertas')));
+    });
+
+    test('revisao: numeros do painel sem quedas/sinal, com sem_dado e aviso', async () => {
+        const def = FERRAMENTAS.find((f) => f.name === 'numerosDoPainel');
+        assert.doesNotMatch(def.description, /quedas hoje|sinal critico/);
+        const r = await rodar('numerosDoPainel');
+        assert.ok(Array.isArray(r.sem_dado) && r.sem_dado.includes('quedas_hoje'));
+        assert.match(r.aviso, /quedasDoDia/);
+        assert.ok(!('quedas_hoje' in r) && !('quedas_hoje' in r.totais));
+    });
+
+    test('revisao: falha fica 30 s no cache; cheio, sai so a entrada mais antiga', async () => {
+        let t = AGORA;
+        let n = 0;
+        const fora = { fttxAtivo: () => true, listarNaoAutorizadas: async () => { n++; return null; } };
+        const f = criarFerramentas({ db, sgp, olt, agora: () => t, painel: { fttx: fora } });
+        await f.executar('onusSemAutorizacao', {}, { acesso: ADMIN });
+        await f.executar('onusSemAutorizacao', {}, { acesso: ADMIN });
+        assert.strictEqual(n, 1);
+        t += 31_000;
+        await f.executar('onusSemAutorizacao', {}, { acesso: ADMIN });
+        assert.strictEqual(n, 2);
+
+        // 61 dias distintos de quedas: a 1a sai, a 2a continua guardada.
+        const lidas = [];
+        const rede = { listarQuedas: async (_db, fl) => { lidas.push(fl.dia); return { dia: fl.dia, por: 'pon', total: 0, abertos: 0, em_massa: 0, grupos: [] }; } };
+        const g = criarFerramentas({ db, sgp, olt, agora: () => t, painel: { gestaoRede: rede } });
+        const dia = (i) => new Date(Date.UTC(2026, 0, 1 + i)).toISOString().slice(0, 10);
+        for (let i = 0; i < 61; i++) await g.executar('quedasDoDia', { dia: dia(i) }, { acesso: ADMIN });
+        assert.strictEqual(lidas.length, 61);
+        await g.executar('quedasDoDia', { dia: dia(1) }, { acesso: ADMIN });
+        assert.strictEqual(lidas.length, 61);
+        await g.executar('quedasDoDia', { dia: dia(0) }, { acesso: ADMIN });
+        assert.strictEqual(lidas.length, 62);
+    });
+
     test('inadimplentes: a MESMA regua do dashboard (statusService.inadimplentePeloDashboard), dita na descricao', async () => {
         const { inadimplentePeloDashboard } = require('../services/statusService');
         // dia 13 (BRT): venc 10 = 3 dias depois (vencido, ainda nao inadimplente); dia 14 = inadimplente
