@@ -80,7 +80,7 @@ function corpoParaAuditoria(corpo = {}) {
     // Revisao 2 do PR #83, item 1: a porta NAO decodifica o arquivo (so confere o
     // formato do corpo); o tamanho sai da conta do base64.
     const n = normalizarUpload(b, { decodificar: false });
-    const bruto = typeof b.conteudo_base64 === 'string' ? b.conteudo_base64.replace(/^data:[^;,]{0,100};base64,/, '').replace(/s+/g, '') : '';
+    const bruto = typeof b.conteudo_base64 === 'string' ? b.conteudo_base64.replace(/^data:[^;,]{0,100};base64,/, '').replace(/\s+/g, '') : '';
     if (n.meta) n.meta.tamanho_bytes = bruto ? Math.max(0, Math.floor((bruto.length * 3) / 4) - (bruto.endsWith('==') ? 2 : bruto.endsWith('=') ? 1 : 0)) : null;
     return { chave: typeof b.chave === 'string' ? b.chave.slice(0, 100) : null, documento: n.meta, erros: n.erros.map((e) => e.campo) };
 }
