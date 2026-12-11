@@ -7,8 +7,10 @@
 //   POST /api/ia/chat    { texto } -> { ok, resposta, ferramentas }
 //
 // Permissao `ia.usar` (config/papeis.js), so dono/administrador e nunca avulsa
-// (soAcessoTotal). Defesa em profundidade: as ferramentas leem TODOS os POPs e
-// valores, entao aqui ainda leva 403 quem tem POP restrito ou nao ve dinheiro.
+// (soAcessoTotal). Defesa em profundidade: as ferramentas de cliente (consultarCliente
+// e cia.) leem TODOS os POPs e valores, entao aqui ainda leva 403 quem tem POP
+// restrito ou nao ve dinheiro. As ferramentas do painel (issue #13) recebem o
+// `req.acesso` e aplicam o mesmo escopo de POP das rotas que reusam.
 // Desligado por padrao: sem IA_PAINEL_ENABLED=true ou sem ANTHROPIC_API_KEY o
 // chat responde 503 `ia_desligada` sem chamar a API.
 // =====================================================
@@ -69,7 +71,9 @@ module.exports = function setupRotasIa(app, ctx = {}, opcoes = {}) {
         res.on('close', () => { if (!res.writableEnded) foiEmbora = true; });
         try {
             const ator = req.ator || {};
-            const r = await obterServico().chat({ usuario: { id: ator.id, nome: ator.nome }, texto: req.body?.texto, cancelado: () => foiEmbora });
+            const r = await obterServico().chat({
+                usuario: { id: ator.id, nome: ator.nome }, texto: req.body?.texto, cancelado: () => foiEmbora, acesso: req.acesso,
+            });
             if (foiEmbora) return undefined;
             return res.json(r);
         } catch (e) {

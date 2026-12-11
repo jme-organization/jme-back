@@ -171,9 +171,12 @@ describe('rotas /api/ia (porta de permissao real)', () => {
         const r = await H.req(app, 'post', '/api/ia/chat').set('Authorization', tok('adm', ['administrador'])).send({ texto: 'quem esta fora?' });
         assert.strictEqual(r.status, 200);
         assert.strictEqual(r.body.resposta, 'oi');
-        const { cancelado, ...resto } = chamadas[0];
+        const { cancelado, acesso, ...resto } = chamadas[0];
         assert.deepStrictEqual(resto, { usuario: { id: 'adm', nome: 'adm' }, texto: 'quem esta fora?' });
         assert.strictEqual(cancelado(), false);
+        // O acesso da pessoa vai junto: e ele que da o escopo de POP das ferramentas do painel.
+        assert.strictEqual(acesso.acessoTotal, true);
+        assert.strictEqual(acesso.pops, null);
     });
 
     test('tecnico (sem ia.usar): 403, o servico nem e chamado', async () => {

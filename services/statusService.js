@@ -337,4 +337,18 @@ function getCicloStatusParaCliente(cliente, hoje = new Date()) {
     return getCicloStatus(parseInt(cliente?.dia_vencimento) || 10, hoje);
 }
 
-module.exports = { calcularStatusCliente, getCicloAtual, getCicloStatus, getCicloStatusParaCliente, deveSerCobrado, getCicloCobranca, getCicloParaCliente, foraDoCiclo, estaCancelado, STATUS_FORA_DO_CICLO };
+// Regua de inadimplencia do alerta do painel (/api/dashboard/alertas), dona unica:
+// cliente 'pendente' cujo dia de hoje (BRT) passou de dia_vencimento + 3. A IA
+// (services/iaWhatsapp/ferramentasPainel.js) conta pela mesma regua.
+const TOLERANCIA_INADIMPLENTE_DIAS = 3;
+
+/** Dias do mes de hoje (BRT) depois do dia de vencimento do cliente (negativo = ainda nao venceu). */
+function diasAposVencimento(cliente, diaHojeBr) {
+    const diaVenc = parseInt(cliente?.dia_vencimento) || 10;
+    return diaHojeBr - diaVenc;
+}
+
+/** Inadimplente pela regua do dashboard: mais de 3 dias depois do vencimento. */
+const inadimplentePeloDashboard = (cliente, diaHojeBr) => diasAposVencimento(cliente, diaHojeBr) > TOLERANCIA_INADIMPLENTE_DIAS;
+
+module.exports = { diasAposVencimento, inadimplentePeloDashboard, TOLERANCIA_INADIMPLENTE_DIAS, calcularStatusCliente, getCicloAtual, getCicloStatus, getCicloStatusParaCliente, deveSerCobrado, getCicloCobranca, getCicloParaCliente, foraDoCiclo, estaCancelado, STATUS_FORA_DO_CICLO };

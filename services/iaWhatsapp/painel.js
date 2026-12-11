@@ -157,7 +157,7 @@ function criarIaPainel({ db, alertar, env = process.env, agente = null, custo = 
 
     const desistiu = () => new ErroIa(499, 'cancelado', 'A pessoa fechou a conexao antes da vez dela.');
 
-    async function processar({ usuario, texto, cancelado }) {
+    async function processar({ usuario, texto, cancelado, acesso }) {
         // Pedido que esperou na fila e cujo navegador ja desconectou: nao gasta API.
         if (cancelado()) throw desistiu();
         const st = await estado();
@@ -170,7 +170,8 @@ function criarIaPainel({ db, alertar, env = process.env, agente = null, custo = 
         }
 
         if (cancelado()) throw desistiu();
-        const r = await obterAgente().responder({ texto, historico: historico(usuario.id) });
+        // O acesso de quem pergunta vai ate as ferramentas: o escopo de POP e o da rota.
+        const r = await obterAgente().responder({ texto, historico: historico(usuario.id), contexto: { acesso } });
         await somarUso(usuario.id, r.usd);
         await auditar({
             canal: 'painel',
@@ -200,15 +201,17 @@ function criarIaPainel({ db, alertar, env = process.env, agente = null, custo = 
      * Uma pergunta do painel. Lanca ErroIa (status/codigo) nos casos esperados.
      * @param {{ usuario: { id:string, nome?:string }, texto: string, cancelado?: () => boolean }} p
      *   `cancelado`: o cliente HTTP ja foi embora (a rota liga no 'close' da resposta).
+     *   `acesso`: o `req.acesso` da porta de permissao (escopo de POP/dinheiro das ferramentas).
+     *   Sem ele, as ferramentas do painel nao enxergam nada.
      */
-    async function chat({ usuario, texto, cancelado = () => false }) {
+    async function chat({ usuario, texto, cancelado = () => false, acesso = null }) {
         const t = typeof texto === 'string' ? texto.trim() : '';
         if (!t) throw new ErroIa(400, 'requisicao_invalida', 'Escreva a pergunta.');
         if (t.length > MAX_CHARS_PERGUNTA) throw new ErroIa(400, 'requisicao_invalida', `Pergunta longa demais (máximo ${MAX_CHARS_PERGUNTA} caracteres).`);
         const u = { id: idSeguro(usuario?.id), nome: usuario?.nome || null };
 
         const anterior = filas.get(u.id) || Promise.resolve();
-        const atual = anterior.catch(() => {}).then(() => processar({ usuario: u, texto: t, cancelado }));
+        const atual = anterior.catch(() => {}).then(() => processar({ usuario: u, texto: t, cancelado, acesso }));
         filas.set(u.id, atual);
         try {
             return await atual;

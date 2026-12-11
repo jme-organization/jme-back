@@ -169,3 +169,7 @@ function recortarMetricas(req, m) {
     if (saida.totais) saida.totais = limpar(saida.totais);
     return saida;
 }
+
+// A IA do painel (services/iaWhatsapp/ferramentasPainel.js) le os mesmos numeros
+// com o mesmo recorte de POP e dinheiro desta rota.
+module.exports.recortarMetricas = recortarMetricas;
