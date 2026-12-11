@@ -148,9 +148,53 @@ function dataDitaDetalhe(iso, texto, agoraMs, maxDias = 30) {
     return 'nao';
 }
 
+
+// Motivos da OS (services/atendimento/os.js MOTIVOS) e como a pessoa diz cada um.
+// "outro" e palavra comum: so vale escrito como "outro motivo"/"motivo outro".
+// "visita" nao vale: toda OS e uma visita, o motivo e o porque dela.
+const MOTIVOS_OS = Object.freeze({
+    instalacao: ['instalacao', 'instalar'],
+    reparo: ['reparo', 'reparar', 'conserto', 'consertar'],
+    troca_equipamento: ['troca', 'trocar'],
+    mudanca_endereco: ['mudanca', 'mudar'],
+    recolhimento: ['recolhimento', 'recolher', 'retirada', 'retirar'],
+    preventiva: ['preventiva'],
+    outro: [],
+});
+
+const MOTIVOS_OS_LISTA = Object.freeze(Object.keys(MOTIVOS_OS));
+
+/** O motivo da OS foi dito no texto? */
+function motivoOsDito(motivo, texto) {
+    if (!(motivo in MOTIVOS_OS)) return false;
+    if (motivo === 'outro') return /\boutro\s+motivo\b|\bmotivo\s+outro\b/.test(palavras(texto).join(' '));
+    const tks = palavras(texto);
+    if (motivo === 'mudanca_endereco') return MOTIVOS_OS.mudanca_endereco.some((s) => tks.includes(s)) && tks.includes('endereco');
+    return MOTIVOS_OS[motivo].some((s) => tks.includes(s));
+}
+
+/**
+ * A janela da agenda ('manha' | 'tarde') foi dita como PERIODO? "de manha", "pela manha",
+ * "a tarde", "na parte da tarde". "amanha" e "mais tarde" nao contam.
+ */
+function janelaDita(janela, texto) {
+    if (janela !== 'manha' && janela !== 'tarde') return false;
+    return new RegExp(`\\b(a|de|pela|na|da|parte da|periodo da)\\s+${janela}\\b`).test(palavras(texto).join(' '));
+}
+
+/** A hora 'HH:MM' foi dita? "14:30", "14h30", "14h", "14 horas" (os dois ultimos so para :00). */
+function horaDita(hora, texto) {
+    const m = String(hora ?? '').match(/^([01]\d|2[0-3]):([0-5]\d)$/);
+    if (!m) return false;
+    const t = norm(texto);
+    const h = `0?${+m[1]}`;
+    if (new RegExp(`(^|[^0-9])${h}\\s*[:h]\\s*${m[2]}([^0-9]|$)`).test(t)) return true;
+    return m[2] === '00' && new RegExp(`(^|[^0-9])${h}\\s*(h|hs|horas?)\\b`).test(t);
+}
+
 const dataDita = (iso, texto, agoraMs, maxDias) => dataDitaDetalhe(iso, texto, agoraMs, maxDias) === 'ok';
 
 module.exports = {
-    clienteDito, mesDito, formaDita, formaCanonica, dataDita, dataDitaDetalhe,
+    clienteDito, mesDito, formaDita, formaCanonica, dataDita, dataDitaDetalhe, motivoOsDito, janelaDita, horaDita, MOTIVOS_OS, MOTIVOS_OS_LISTA,
     lerRef, refTexto, lerData, mesCalendario, isoDia, somarDias, palavras, palavrasDoNome, norm, FORMAS,
 };

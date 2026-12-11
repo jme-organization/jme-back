@@ -231,6 +231,26 @@ Dispara cobrança manual para todos os clientes de um dia de vencimento.
 
 ---
 
+### `POST /api/clientes/:clienteId/cobrar-individual`
+
+Botão "Cobrar agora" do cadastro: manda a cobrança pelo WhatsApp para **um** cliente da lista de
+cobrança (`clientes`), já. Permissão `cobranca.disparar`. O texto é montado por
+`services/cobrancaIndividual.js` (`montarCobrancaIndividual`), a mesma função que a ação `cobrarAgora`
+da IA usa para mostrar o texto no resumo.
+
+**Body**: `{ "offset": 0, "texto_hash": "<sha256>", "chave": "ia-<id>" }` — `offset` opcional (o painel manda
+o último da config do cliente, ou 0). Só a IA manda os outros dois: `texto_hash` (hash do número + texto
+mostrados na confirmação) e `chave` (8–100 `[A-Za-z0-9_.:-]`): a tentativa é reservada em
+`log_cobrancas/individual-<chave>` (`status: 'enviando'`, `origem: 'ia'`) numa transação **antes** de enviar e
+vira `enviado` ou `falha`; a mesma chave de novo = 409 `ja_tentada`, nada sai. Sem `chave` (o botão), tudo como antes.
+
+**Respostas**: 200 `{ ok: true, comTituloSgp, chavesEnviadas }`; 404 cliente fora da lista; 409
+`fora_do_ciclo` (cancelado/bloqueado); 400 `Cliente sem telefone`; 409 `texto_mudou` (veio `texto_hash`
+e o número ou o texto de agora é outro — título do SGP atualizou — e **nada é enviado**); 409 `ja_tentada`;
+400 `chave_invalida`; 502 falha no envio.
+
+---
+
 ### `GET /api/cobrar/agenda`
 
 Retorna agenda de cobranças do mês atual (quais dias já tiveram disparo).
@@ -1389,6 +1409,8 @@ segue só consultando, as rotas de confirmar/cancelar respondem 503 `ia_acoes_de
 | Baixa (`proporBaixa`) | `POST /api/clientes/:id/historico/:ref/pagar` com `{ forma_pagamento }` (ref `MM/AAAA` codificado, igual ao botão) | `baixar` + limite `baixar.retroativo_dias` | só cliente da lista de cobrança, não cancelado; só o **mês atual ou o anterior** (calendário BRT); mês já pago/isento = recusa; forma: `pix`, `dinheiro`, `cartão`, `boleto`, `carnê`. **Valor nunca vai no corpo**: a rota tira do contrato |
 | Promessa (`proporPromessa`) | `POST /api/promessas` com `{ cliente_id, nome, numero, data_promessa }` | `promessa.gerenciar` | só cliente da lista de cobrança; data de hoje até 30 dias. Sempre com `cliente_id` |
 | Ocorrência (`proporOcorrencia`) | `POST /api/atendimento/ocorrencias` com `{ chave: 'ia-<id>', contrato_id, tipo, descricao[, origem] }` | `ocorrencia.abrir` | cliente da cópia do SGP; vários contratos = a IA pergunta qual; contrato tem que existir em `cad_contratos`; `ATENDIMENTO_V2_ENABLED` desligado = recusa |
+| Gerar OS (`proporGerarOs`, tipo `gerarOs`, #25) | `POST /api/atendimento/ocorrencias/:id/os` com `{ chave: 'ia-<id>', motivo[, tecnico_id][, data, janela[, hora]] }` | `os.despachar` (+ POP da ocorrência e equipe, na porta e no serviço) | `OS_ENABLED` desligada = recusa `os_desligada`, sem pendente; ocorrência pelo **protocolo** (ou id) dito pela pessoa, em aberto e com contrato; motivo da lista da OS dito na mensagem atual ("visita" não é motivo; dois motivos = `motivo_ambiguo`, a IA pergunta); agenda opcional: dia (hoje até 180 dias, "dia N" ambíguo = `data_ambigua`) + período na mensagem atual ("de manhã", "pela manhã", "à tarde", "de tarde" ou a hora; "mais tarde" não é período) + técnico (usuário ativo que executa OS, um só com o nome dito) |
+| Cobrar agora (`proporCobrarAgora`, tipo `cobrarAgora`, #25) | `POST /api/clientes/:id/cobrar-individual` com `{ offset, texto_hash }` (offset igual ao do botão) | `cobranca.disparar` | só cliente da lista de cobrança (no SGP mas fora da lista = `fora_da_lista`); fora do ciclo e sem telefone recusam **com a mesma mensagem do botão**; mês atual pago/isento = `ja_pago`; já cobrado hoje no número (`log_cobrancas`, menos `falha`) = `ja_cobrado_hoje`; o resumo traz o número mascarado (`(81) 9····-0101`) e **o texto exato** que o cliente vai receber (e a 2ª mensagem do PIX, se houver), montado pela mesma função da rota; número ou texto mudou até o SIM = 409 `texto_mudou` e nada sai; vai com `chave: 'ia-<id>'` (repetir nunca cobra duas vezes) e espera até 120 s; **5xx também vira `incerta`** (a mensagem pode ter saído); "Feito" e alerta ao dono usam um resumo curto, sem o texto do PIX; resumo longo demais para o WhatsApp = `texto_longo` (pelo painel) |
 
 - **Quem:** permissão nova `ia.agir` — só acesso total (dono/administrador), **não pedível**, nunca avulsa.
   A permissão da ação em si é conferida **de novo na execução**, pela porta da rota, com o acesso
@@ -1397,7 +1419,7 @@ segue só consultando, as rotas de confirmar/cancelar respondem 503 `ia_acoes_de
 - **Parâmetros só do que a pessoa disse** (`services/iaWhatsapp/evidencia.js`): o cliente nas mensagens
   dela desta conversa; o mês, a forma e a data **na mensagem atual**. Texto de ferramenta (nome,
   observação, conversa de cliente) é dado: nunca vira proposta. O resumo é montado pelo código.
-- **Pendente** em `ia_acoes_pendentes/<id>`: `tipo`, `alvo` (`<tipo>:<cliente_id|contrato_id>`), `parametros`, `resumo`,
+- **Pendente** em `ia_acoes_pendentes/<id>`: `tipo`, `alvo` (`<tipo>:<cliente_id|ocorrencia_id|contrato_id>`), `parametros`, `resumo`,
   `hash` (HMAC-SHA256 de tipo + parâmetros com a chave `HMAC(segredo do servidor, 'ia-acoes')`, conferido na confirmação), `usuario_id`, `pedida_por { usuario_id, nome, canal, numero }`,
   `estado` (`pendente` → `confirmada` → `executada` | `falhou` | `incerta`; ou `expirada` | `cancelada`),
   `criada_em`, `expira_em` (**5 min**), `confirmada_em/_ms/_via`, `executada_em`/`falhou_em`, `resultado`.
@@ -1407,7 +1429,8 @@ segue só consultando, as rotas de confirmar/cancelar respondem 503 `ia_acoes_de
 - **Cada canal confirma só o que foi pedido nele** (`pedida_por.canal`): senão 409 `outro_canal`.
 - **Sem resposta da execução** (rede/timeout interno): `estado: 'incerta'` (pode ter rodado). Enquanto houver
   incerta no mesmo `alvo` nos últimos 10 min, a IA recusa propor de novo e a confirmação responde 409 `incerta`
-  (conferido de novo dentro da transação): conferir no painel.
+  (conferido de novo dentro da transação): conferir no painel. Nada é repetido sozinho: na cobrança, a
+  mensagem pode já ter saído para o cliente.
 - **Data só com "dia N"** que cabe em dois meses da janela: a IA pergunta o mês (`data_ambigua`). "dez" sozinho
   não é mês; crédito/débito só valem com contexto de pagamento ("pagou no débito", "cartão de crédito").
   Busca de cliente que enche a página (50) = ambíguo.
