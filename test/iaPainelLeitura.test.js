@@ -4,10 +4,9 @@
 // API do Claude roteirizada. Nada aqui chama servico real.
 'use strict';
 
-// O promessaService puxa o config/firebase ao carregar: banco falso no cache antes.
+// Sem Firebase: nada deste teste (nem das ferramentas) pode carregar firebase-admin,
+// que no CI nao tem o @google-cloud/firestore. O ultimo teste confere isso.
 const { criarFirestoreFalso } = require('./helpers/firestoreFalso');
-const caminhoFb = require.resolve('../config/firebase');
-require.cache[caminhoFb] = { id: caminhoFb, filename: caminhoFb, loaded: true, exports: { db: criarFirestoreFalso({}) } };
 
 const { test, describe, beforeEach } = require('node:test');
 const assert = require('node:assert');
@@ -442,5 +441,10 @@ describe('ferramentas do painel: detalhes', () => {
             assert.match(p, /nao autoriza nem mexe em ONU/);
             assert.match(p, /TOTAL/);
         }
+    });
+
+    test('CI: nenhum modulo do Firebase foi carregado pelas ferramentas', () => {
+        const carregados = Object.keys(require.cache).filter((k) => /firebase-admin|@google-cloud[\\/]firestore|config[\\/]firebase\.js|funcoes-firebase/.test(k));
+        assert.deepStrictEqual(carregados, []);
     });
 });

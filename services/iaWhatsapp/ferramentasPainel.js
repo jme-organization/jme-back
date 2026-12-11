@@ -181,7 +181,7 @@ function criarFerramentasPainel({ db, agora = () => Date.now(), deps = {} }) {
         metricas: '../gestao/metricas',
         ocorrencias: '../atendimento/ocorrencias',
         os: '../atendimento/os',
-        promessa: '../promessaService',
+        promessa: '../dataPromessa',
         status: '../statusService',
         popNome: '../popNome',
         fttxLista: '../fttxLista',
