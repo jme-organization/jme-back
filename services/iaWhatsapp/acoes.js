@@ -138,19 +138,37 @@ function canonico(v) {
     if (v && typeof v === 'object') return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canonico(v[k])}`).join(',')}}`;
     return JSON.stringify(v ?? null);
 }
-/** HMAC com o segredo do servidor: quem so escreve no Firestore nao recalcula. */
-const hashDe = (segredo, tipo, parametros) => crypto.createHmac('sha256', String(segredo)).update(canonico({ tipo, parametros })).digest('hex');
+/** Chave so das acoes, derivada do segredo do servidor (nunca o segredo do JWT cru). */
+const chaveDerivada = (segredo) => crypto.createHmac('sha256', String(segredo)).update('ia-acoes').digest();
+/** HMAC com a chave derivada: quem so escreve no Firestore nao recalcula. */
+const hashDe = (chave, tipo, parametros) => crypto.createHmac('sha256', chave).update(canonico({ tipo, parametros })).digest('hex');
+
+// Letras de outros alfabetos que parecem latinas (cirilico/grego), dobradas antes de comparar.
+const CONFUNDIVEIS = Object.freeze({
+    'а': 'a', 'е': 'e', 'о': 'o', 'р': 'p', 'с': 'c', 'у': 'y', 'х': 'x', 'і': 'i', 'ј': 'j', 'ѕ': 's', 'ԁ': 'd', 'ӏ': 'l', 'һ': 'h', 'ԛ': 'q', 'ԝ': 'w', 'м': 'm', 'т': 't', 'н': 'h', 'в': 'b', 'к': 'k',
+    'α': 'a', 'ε': 'e', 'ο': 'o', 'ρ': 'p', 'ν': 'v', 'ι': 'i', 'κ': 'k', 'τ': 't', 'υ': 'u', 'χ': 'x', 'μ': 'm', 'η': 'n',
+});
+/** Texto dobrado: sem caracteres de formato (\p{Cf}), NFKC, confundiveis, sem acento, minusculo, so [a-z0-9 ]. */
+function dobrar(v) {
+    const semFormato = String(v ?? '').replace(/\p{Cf}/gu, '').normalize('NFKC').toLowerCase();
+    const latino = [...semFormato].map((c) => CONFUNDIVEIS[c] ?? c).join('');
+    return latino.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+}
 
 /**
  * Texto do MODELO antes de ir para a pessoa: some a marca oficial e qualquer linha
  * que imite o bloco de confirmacao ("Acao pendente", "Confirma", "Responda SIM").
  */
 function neutralizar(textoModelo) {
-    const imita = /^[\s>*_~`"'\-•.:#]*(acao\s+pendente|confirma|responda\s+sim)/;
+    // Em qualquer ponto da linha, depois de dobrar (zero-width, cirilico, acento, pontuacao).
+    const imita = /acao pendente|confirma|responda sim|jme confirmacao/;
     return String(textoModelo ?? '').split(MARCA).join('').split('\n')
-        .filter((linha) => !imita.test(E.norm(linha)))
+        .filter((linha) => !imita.test(dobrar(linha)))
         .join('\n').trim();
 }
+
+/** Turno que propos: a pessoa so ve isto + o bloco oficial (o texto do modelo nao vai). */
+const INTRO_PROPOSTA = 'Preparei a acao abaixo. Nada foi feito ainda.';
 
 const texto = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 const dataBr = (iso) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}`;
@@ -170,11 +188,14 @@ function criarAcoes({
     segredo = () => require('../../middleware/auth').segredoJwt(),
 }) {
     const col = () => db.collection(COLECAO);
-    const assinar = (tipo, parametros) => {
+    const chave = () => {
         const k = segredo();
         if (!k) throw new ErroAcao(503, 'sem_segredo', 'Servidor ainda inicializando a autenticacao.');
-        return hashDe(k, tipo, parametros);
+        return chaveDerivada(k);
     };
+    const assinar = (tipo, parametros) => hashDe(chave(), tipo, parametros);
+    const incertaRecente = (snap) => snap.docs.some((d) => Number(d.data()?.incerta_ms) > agora() - INCERTA_BLOQUEIO_MS);
+    const incertasDo = (alvo) => col().where('alvo', '==', alvo).where('estado', '==', 'incerta').limit(5);
     const gerarId = novoId || (() => `ia${agora().toString(36)}${crypto.randomBytes(6).toString('hex')}`);
     const travas = new Map();   // acao_id -> Promise (dois confirmar no mesmo processo esperam um ao outro)
 
@@ -411,8 +432,7 @@ function criarAcoes({
         // Execucao sem resposta (incerta) nos ultimos 10 min no mesmo alvo: pode ter
         // rodado. Ninguem repete pela IA antes de alguem conferir no painel.
         const alvo = alvoDe(tipo, p.parametros);
-        const incertas = await col().where('alvo', '==', alvo).where('estado', '==', 'incerta').limit(5).get();
-        if (incertas.docs.some((d) => Number(d.data()?.incerta_ms) > agora() - INCERTA_BLOQUEIO_MS)) {
+        if (incertaRecente(await incertasDo(alvo).get())) {
             return recusa('incerta', 'Uma acao igual ficou sem resposta ha pouco e PODE ter sido feita. Confira no painel antes; pela IA, so daqui a 10 minutos.');
         }
 
@@ -531,8 +551,7 @@ function criarAcoes({
             if (!/^[A-Za-z0-9_-]{1,64}$/.test(String(id))) throw new ErroAcao(404, 'nao_encontrada', 'Acao nao encontrada.');
             if (!pessoa?.id || !temPerm(pessoa.acesso, 'ia.agir')) throw new ErroAcao(403, 'sem_permissao', 'Sem permissao para agir pela IA.');
             const ref = col().doc(String(id));
-            const k = segredo();
-            if (!k) throw new ErroAcao(503, 'sem_segredo', 'Servidor ainda inicializando a autenticacao.');
+            const k = chave();
             const t = agora();
             // Erro que MARCA o documento (expirada, alterada) volta como valor: lancar
             // dentro da transacao do Firestore descartaria a marca junto.
@@ -547,6 +566,10 @@ function criarAcoes({
                 // Limite na MESMA transacao: duas confirmacoes de acoes diferentes nao furam o teto.
                 const limite = await passouDoLimite(pessoa.id, (q) => tx.get(q));
                 if (limite) throw new ErroAcao(429, 'limite', limite);
+                // De novo aqui: outra acao do mesmo alvo pode ter ficado incerta depois da proposta.
+                if (a.alvo && incertaRecente(await tx.get(incertasDo(a.alvo)))) {
+                    throw new ErroAcao(409, 'incerta', 'Uma acao igual ficou sem resposta ha pouco e PODE ter sido feita. Confira no painel antes.');
+                }
                 if (!(Number(a.expira_ms) > t)) {
                     tx.update(ref, { estado: 'expirada', expirada_em: new Date(t).toISOString() });
                     return { erro: new ErroAcao(409, 'expirada', 'A acao expirou (vale 5 minutos). Peca de novo.') };
@@ -617,6 +640,6 @@ function criarAcoes({
 }
 
 module.exports = {
-    criarAcoes, habilitadas, limites, hashDe, neutralizar, MARCA, ErroAcao, DEFINICOES, PROMPT_ACOES, PROMPT_SEM_ACESSO,
+    criarAcoes, habilitadas, limites, hashDe, chaveDerivada, neutralizar, dobrar, MARCA, INTRO_PROPOSTA, ErroAcao, DEFINICOES, PROMPT_ACOES, PROMPT_SEM_ACESSO,
     COLECAO, VALIDADE_MS, FERRAMENTA_TIPO, PERM_DA_ACAO,
 };

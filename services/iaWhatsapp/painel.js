@@ -20,7 +20,7 @@
 const { criarCusto } = require('./custo');
 const { criarFerramentas } = require('./ferramentas');
 const { criarAgente, criarClienteSdk, SYSTEM_PROMPT_PAINEL, MSG_INDISPONIVEL } = require('./agente');
-const { neutralizar } = require('./acoes');
+const { neutralizar, INTRO_PROPOSTA } = require('./acoes');
 
 const TTL_MS = 15 * 60 * 1000;
 const MAX_MENSAGENS_HISTORICO = 12;
@@ -187,7 +187,8 @@ function criarIaPainel({ db, alertar, env = process.env, agente = null, custo = 
         }) : null;
         const r = await obterAgente().responder({ texto, historico: hist, contexto: { acesso }, ...(pacote ? { acoes: pacote.acoes } : {}) });
         const acao = pacote?.turno.acao || null;
-        if (comAcoes) r.texto = neutralizar(r.texto);
+        // Turno com proposta: frase fixa (o cartao mostra o resumo do codigo); sem: texto filtrado.
+        if (comAcoes) r.texto = acao ? INTRO_PROPOSTA : neutralizar(r.texto);
         await somarUso(usuario.id, r.usd);
         await auditar({
             canal: 'painel',

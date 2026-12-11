@@ -28,7 +28,7 @@ const { criarFerramentas } = require('./ferramentas');
 const { criarAgente, criarClienteSdk } = require('./agente');
 const { resolverAcesso } = require('../../config/papeis');
 const { norm } = require('./evidencia');
-const { neutralizar, MARCA } = require('./acoes');
+const { neutralizar, MARCA, INTRO_PROPOSTA } = require('./acoes');
 
 // So numero do ADMIN_PHONE chega no agente: acesso total, como o administrador
 // no painel (todos os POPs, valores). Escopo das ferramentas do painel.
@@ -137,11 +137,15 @@ function criarIaWhatsapp({ db, enviar, alertar, env = process.env, agente = null
         // O resumo que a pessoa confirma e o do CODIGO, com a marca fixa; do texto do
         // modelo some qualquer imitacao do bloco (e a marca, se ele a escrever).
         const sufixo = acao ? `\n\n${MARCA}\nAcao pendente: ${acao.resumo}\nConfirma? Responda SIM em ate 5 min (ou NAO para cancelar).` : '';
-        const textoModelo = comAcoes ? neutralizar(r.texto) : String(r.texto);
-        const final = `${textoModelo.slice(0, LIMITE_RESPOSTA - sufixo.length)}${sufixo}`;
+        // Turno com proposta: so a frase fixa + o bloco (o texto do modelo nao vai).
+        let final;
+        if (acao) final = `${INTRO_PROPOSTA}${sufixo}`;
+        else final = (comAcoes ? neutralizar(r.texto) : String(r.texto)).slice(0, LIMITE_RESPOSTA);
         sess.guardarTurno(msg.numero, texto, final);
-        if (comAcoes) await sess.mostrarAcao(msg.numero, acao ? acao.id : null);
+        // A acao so vale como "mostrada" depois que o envio deu certo.
+        if (comAcoes) await sess.mostrarAcao(msg.numero, null);
         await responder(msg.jid, final);
+        if (comAcoes && acao) await sess.mostrarAcao(msg.numero, acao.id);
         await auditar({
             ...(acao ? { acao_id: acao.id } : {}),
             canal: 'whatsapp',
