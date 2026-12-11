@@ -193,6 +193,27 @@ module.exports = function setupAtendimentoRoutes(app, ctx) {
         catch (e) { tratar(res, e, 'os-minhas'); }
     });
 
+    // Despachante escolhe equipe sem precisar de usuarios.gerenciar (issue #17).
+    // Antes de /os/:id tambem: senao "tecnicos" seria lido como id de OS.
+    app.get('/api/atendimento/os/tecnicos', async (req, res) => {
+        try {
+            const q = req.query || {};
+            if (Array.isArray(q.pop) || (q.pop !== undefined && typeof q.pop === 'object')) return res.status(400).json({ ok: false, erro: 'pop invalido', codigo: 'filtro_invalido' });
+            const pops = await popsDaCopia(req);
+            const { acessoDe, popPermitidoPara } = await conferirPessoasDe(req);
+            let popAlvo = null;
+            let popsDoPedido = [];
+            if (q.pop !== undefined && q.pop !== '') {
+                const r = popDaQuery(req, pops, q.pop);
+                if (r.status) return res.status(r.status).json(r.corpo);
+                popAlvo = popNome.resolverPop(q.pop, pops);
+            } else {
+                popsDoPedido = pops.filter((p) => escopo.popPermitido(req, p, pops));
+            }
+            res.json(await os().tecnicos({ popAlvo, popsDoPedido, acessoDe, popPermitidoPara }));
+        } catch (e) { tratar(res, e, 'os-tecnicos'); }
+    });
+
     app.get('/api/atendimento/os/:id', async (req, res) => {
         try {
             const exigirMembro = !escopo.temPermissao(req.acesso, 'os.ver');
