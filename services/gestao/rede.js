@@ -36,10 +36,11 @@ const semAcento = (v) => String(v ?? '').toLowerCase().normalize('NFD').replace(
  */
 async function resolverFiltroPop(db, pop) {
     if (pop === undefined || pop === null || String(pop).trim() === '') return { valores: null };
-    const pops = await require('./clientes').carregarPops(db);
-    const achado = popNome.resolverPop(pop, pops);
+    // A MESMA lista (cache, teto) da porta; acima do teto = so o exato.
+    const lista = await popNome.carregarLista(db);
+    const achado = popNome.resolverNaLista(pop, lista);
     if (!achado) return { erro: 'pop_desconhecido' };
-    return { valores: popNome.chavesDoPop(achado, pops) };
+    return { valores: popNome.chavesDoPop(achado, lista.completa ? lista.pops : null) };
 }
 
 async function lerDoc(db, colecao, id) {

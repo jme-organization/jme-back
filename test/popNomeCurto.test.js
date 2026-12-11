@@ -68,7 +68,17 @@ describe('regra unica (services/popNome)', () => {
         assert.strictEqual(popNome.resolverObjeto({ nome: 'JME' }, POPS)?.docId, '1', 'POP da lista do painel pelo curto');
     });
 
+    test('o id decide: id desconhecido nao resolve pelo nome', () => {
+        assert.strictEqual(popNome.resolverObjeto({ id: '9', docId: '9', nome: 'JME-PE' }, POPS), null);
+        assert.strictEqual(popNome.resolverObjeto({ id: '9', nome: 'JME' }, POPS), null);
+        assert.strictEqual(popNome.resolverObjeto({ docId: '1', id: '9', nome: 'JME-PE' }, POPS), null, 'id e docId de POPs diferentes');
+        assert.strictEqual(popNome.resolverObjeto({ id: 1, nome: 'JME-PE' }, POPS)?.docId, '1', 'id numerico');
+        // Nome que nao resolve nao derruba o id conhecido.
+        assert.strictEqual(popNome.resolverObjeto({ id: '1', docId: '1', nome: 'Nome antigo' }, POPS)?.docId, '1');
+    });
+
     test('carregarPops: lista da copia, cache por banco', async () => {
+        popNome.limparCache(db);
         const pops = await popNome.carregarPops(db);
         assert.deepStrictEqual(pops.map((p) => p.nome).sort(), ['JME-PE', 'MANO-PE', 'OURO-PE']);
         assert.strictEqual(await popNome.carregarPops(db), pops, 'cache');
@@ -123,16 +133,26 @@ describe('popPermitido', () => {
         assert.strictEqual(escopo.popPermitido(reqDe(['JME']), { id: '9', docId: '9', nome: 'JME-PB' }), false);
     });
 
+    test('objeto com id desconhecido nao casa pelo nome, nem pelo nome exato', () => {
+        assert.strictEqual(escopo.popPermitido(reqDe(['JME-PE']), { id: '9', docId: '9', nome: 'JME-PE' }), false);
+        assert.strictEqual(escopo.popPermitido(reqDe(['JME']), { id: '9', docId: '9', nome: 'JME-PE' }), false);
+        assert.strictEqual(escopo.popPermitido(reqDe(['9']), { id: '9', docId: '9', nome: 'JME-PE' }), true, 'quem tem o id guardado continua');
+    });
+
     test('todos os POPs (null) continua passando', () => {
         assert.strictEqual(escopo.popPermitido(reqDe(null), { id: '3', nome: 'MANO-PE' }), true);
     });
 });
 
 describe('popParaLista e popsDoFiltro', () => {
-    test('?pop= curto ou completo, para usuario salvo de qualquer jeito', () => {
-        assert.deepStrictEqual(escopo.popParaLista(reqDe(['JME-PE']), 'JME'), { pop: 'JME' });
-        assert.deepStrictEqual(escopo.popParaLista(reqDe(['JME']), 'JME-PE'), { pop: 'JME-PE' });
+    test('?pop= curto ou completo, para usuario salvo de qualquer jeito: devolve o docId resolvido', () => {
+        assert.deepStrictEqual(escopo.popParaLista(reqDe(['JME-PE']), 'JME'), { pop: '1' });
+        assert.deepStrictEqual(escopo.popParaLista(reqDe(['JME']), 'JME-PE'), { pop: '1' });
         assert.deepStrictEqual(escopo.popParaLista(reqDe(['JME']), '1'), { pop: '1' });
+        assert.deepStrictEqual(escopo.popParaLista(reqDe(['JME'])), { pop: '1' }, 'sem ?pop=, o unico POP dele');
+        assert.deepStrictEqual(escopo.popParaLista(reqDe(null), 'JME'), { pop: 'JME' }, 'todos os POPs: passa o texto');
+        assert.deepStrictEqual(escopo.popParaLista(reqDe(['JME'], null), 'JME'), { pop: 'JME' }, 'sem lista: so o exato');
+        assert.strictEqual(escopo.popParaLista(reqDe(['JME'], null), 'JME-PE').status, 403);
         assert.strictEqual(escopo.popParaLista(reqDe(['JME']), 'MANO').status, 403);
         assert.strictEqual(escopo.popParaLista(reqDe(['JME']), 'MANO-PE').status, 403);
     });
@@ -140,12 +160,65 @@ describe('popParaLista e popsDoFiltro', () => {
     test('curto ambiguo: o outro POP do mesmo prefixo da 403', () => {
         assert.strictEqual(escopo.popParaLista(reqDe(['JME'], AMBIGUOS), 'JME-PB').status, 403);
         assert.strictEqual(escopo.popParaLista(reqDe(['JME'], AMBIGUOS), 'JME-PE').status, 403);
+        assert.strictEqual(escopo.popParaLista(reqDe(['JME'], AMBIGUOS), 'JME').status, 403);
+        assert.strictEqual(escopo.popParaLista(reqDe(['JME'], AMBIGUOS)).status, 403, 'sem ?pop= tambem');
+    });
+
+    test('cache velho nao alarga: POP novo com o mesmo curto fica fora e a consulta recebe o docId conferido', async () => {
+        const dbv = criarFirestoreFalso({
+            sgp_pops: { 1: { id: 1, pop: 'JME-PE' } },
+            sgp_contratos: {
+                101: { id_contrato: 101, id_cliente: 1, pop_id: 1, status: 'ativo' },
+                104: { id_contrato: 104, id_cliente: 4, pop_id: 4, status: 'ativo' },
+            },
+            sgp_clientes: { 1: { id: 1, nome: 'Cliente Um' }, 4: { id: 4, nome: 'Cliente Quatro' } },
+        });
+        const velha = await popNome.carregarPops(dbv);
+        // POP novo gravado DEPOIS do cache (fora da sincronizacao, que limparia).
+        await dbv.collection('sgp_pops').doc('4').set({ id: 4, pop: 'JME-PB' });
+        const req = reqDe(['JME'], await popNome.carregarPops(dbv));
+        assert.strictEqual(req.popsConhecidos, velha, 'ainda o cache velho');
+        assert.strictEqual(escopo.popParaLista(req, 'JME-PB').status, 403);
+        assert.strictEqual(escopo.popParaLista(req, '4').status, 403);
+        const escolha = escopo.popParaLista(req, 'JME');
+        assert.deepStrictEqual(escolha, { pop: '1' });
+        // A gestao recebe o docId e le a MESMA lista: so o JME-PE.
+        const gestao = require('../services/gestao/clientes');
+        const r = await gestao.listarClientes(dbv, { pop: escolha.pop });
+        assert.ok(!r.erro, JSON.stringify(r));
+        assert.deepStrictEqual(r.clientes.map((c) => String(c.contrato_id ?? c.id_contrato ?? c.id)).filter((x) => ['101', '104'].includes(x)), ['101']);
+        // Cache limpo (o que a sincronizacao faz ao gravar sgp_pops): agora e ambiguo.
+        popNome.limparCache(dbv);
+        const novo = reqDe(['JME'], await popNome.carregarPops(dbv));
+        assert.strictEqual(escopo.popParaLista(novo, 'JME').status, 403);
+        assert.strictEqual(escopo.popPermitido(novo, { id: '1', docId: '1', nome: 'JME-PE' }), false);
     });
 
     test('popsDoFiltro: o que o registro grava (nome completo, id), so do curto unico', () => {
-        assert.deepStrictEqual(escopo.popsDoFiltro(reqDe(['JME'])).sort(), ['1', 'JME', 'JME-PE']);
+        assert.deepStrictEqual(escopo.popsDoFiltro(reqDe(['JME'])).sort(), ['1', 'JME', 'JME-PE'], 'sem repetir id/docId');
         assert.deepStrictEqual(escopo.popsDoFiltro(reqDe(['JME'], AMBIGUOS)), ['JME']);
         assert.strictEqual(escopo.popsDoFiltro(reqDe(null)), null);
+    });
+});
+
+describe('auditoria: where pop in em lotes de 30', () => {
+    test('mais de 30 POPs: nada fica de fora nem repete', async () => {
+        const dba = criarFirestoreFalso({
+            auditoria: {
+                a1: { pop: 'POP-01', quando: '2026-12-01T10:00:00.000Z' },
+                a2: { pop: 'POP-35', quando: '2026-12-01T11:00:00.000Z' },
+                a3: { pop: 'OUTRO', quando: '2026-12-01T12:00:00.000Z' },
+            },
+        });
+        const auditoria = require('../services/auditoria');
+        const pops = Array.from({ length: 40 }, (_, i) => `POP-${String(i + 1).padStart(2, '0')}`);
+        const r = await auditoria.listar(dba, { pops: [...pops, 'POP-01'] });
+        assert.deepStrictEqual(r.itens.map((x) => x.id), ['a2', 'a1'], 'o do 35o POP entra; outro POP nao');
+        assert.strictEqual(r.proximo, null);
+        const p1 = await auditoria.listar(dba, { pops, limite: 1 });
+        assert.deepStrictEqual(p1.itens.map((x) => x.id), ['a2']);
+        const p2 = await auditoria.listar(dba, { pops, limite: 1, cursor: p1.proximo });
+        assert.deepStrictEqual(p2.itens.map((x) => x.id), ['a1'], 'pagina seguinte');
     });
 });
 

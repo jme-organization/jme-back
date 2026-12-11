@@ -24,7 +24,6 @@
 const LIMITE_PADRAO = 50;
 const LIMITE_MAX = 100;
 const MAX_LOTES_BUSCA = 12;      // 12 x 100 cobre a base inteira (~800) com folga
-const LIMITE_POPS = 50;
 const LIMITE_OUTROS_CONTRATOS = 20;
 const LIMITE_TITULOS = 36;
 const LIMITE_LOGINS = 5;
@@ -111,12 +110,10 @@ function statusDoContrato(contrato, entrada) {
 // Leituras no Firestore (todas com limit)
 // ─────────────────────────────────────────────────────
 
+// A MESMA lista (cache, teto) da porta de acesso: services/popNome.js (issue #11).
+const comNome = (p) => ({ docId: p.docId, id: p.id, nome: String(p.nome ?? p.docId) });
 async function carregarPops(db) {
-    const snap = await db.collection('sgp_pops').limit(LIMITE_POPS).get();
-    return snap.docs.map((d) => {
-        const dados = d.data() || {};
-        return { docId: d.id, id: dados.id ?? d.id, nome: String(dados.pop ?? dados.nome ?? d.id) };
-    });
+    return (await popNome.carregarLista(db)).pops.map(comNome);
 }
 
 function mapaDePops(pops) {
@@ -125,9 +122,6 @@ function mapaDePops(pops) {
     return m;
 }
 
-// `pop` = nome completo, id ou nome curto unico (regra unica: services/popNome.js,
-// issue #11). Prefixo solto ("J") e curto ambiguo nao resolvem.
-const resolverPop = (pops, valor) => popNome.resolverPop(valor, pops);
 
 const valoresDoPop = (pop) => [...new Set([...variantesDeId(pop.id), ...variantesDeId(pop.docId)].map((v) => v))];
 
@@ -216,11 +210,15 @@ async function carregarOnus(db, logins) {
     return mapa;
 }
 
+// `pop` = nome completo, id/docId ou nome curto unico (regra unica:
+// services/popNome.js, issue #11), na MESMA lista da porta; lista acima do teto
+// = so o exato. Prefixo solto ("J") e curto ambiguo nao resolvem.
 async function resolverFiltroPop(db, pop) {
-    const pops = await carregarPops(db);
+    const lista = await popNome.carregarLista(db);
+    const pops = lista.pops.map(comNome);
     const popsPorId = mapaDePops(pops);
     if (pop === undefined || pop === null || String(pop).trim() === '') return { popsPorId, valoresPop: null };
-    const achado = resolverPop(pops, pop);
+    const achado = popNome.resolverNaLista(pop, lista);
     if (!achado) return { erro: 'pop_desconhecido' };
     return { popsPorId, valoresPop: valoresDoPop(achado) };
 }
