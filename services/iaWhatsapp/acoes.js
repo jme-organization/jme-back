@@ -475,6 +475,8 @@ function criarAcoes({
 
         const motivo = texto(entrada.motivo, 30).toLowerCase();
         if (!OS.MOTIVOS.includes(motivo)) return recusa('motivo_invalido', `Motivo da OS: ${OS.MOTIVOS.join(', ')}.`);
+        const ditos = E.MOTIVOS_OS_LISTA.filter((x) => E.motivoOsDito(x, ctx.textoAtual));
+        if (ditos.length > 1) return recusa('motivo_ambiguo', `A mensagem fala de mais de um motivo (${ditos.join(', ')}). Pergunte qual motivo.`);
         if (!E.motivoOsDito(motivo, ctx.textoAtual)) return recusa('motivo_nao_dito', 'O motivo nao esta na mensagem da pessoa. Pergunte o motivo (instalacao, reparo, troca de equipamento, mudanca de endereco, recolhimento, preventiva).');
 
         let tecnico = null;
@@ -541,13 +543,32 @@ function criarAcoes({
         // A MESMA funcao da rota: mesmas recusas (fora do ciclo, sem telefone) e o mesmo texto.
         const m = await CI.montarCobrancaIndividual(db, cliente, offset);
         if (m.erro) return recusa(m.erro.corpo.codigo || 'sem_telefone', `${m.erro.corpo.erro} (igual ao botao).`);
+
+        // Mes atual ja pago/isento: cobrar seria erro com o cliente.
+        const ciclo = require('../statusService').getCicloParaCliente(cliente, new Date(agora()));
+        const h = await db.collection('clientes').doc(cliente.id).collection('historico_pagamentos').doc(ciclo.docId).get();
+        if (h.exists && ['pago', 'isento'].includes(h.data()?.status)) {
+            return recusa('ja_pago', `${ciclo.chave} de ${cliente.nome} ja consta como ${h.data().status}: nao ha o que cobrar.`);
+        }
+        // Ja cobrado hoje neste numero (mesma regra do disparo: tentativa com 'falha' nao conta).
+        const hoje = E.isoDia(agora());
+        const fim8 = m.telLimpo.slice(-8);
+        const logs = await db.collection('log_cobrancas').where('data_envio', '==', hoje).limit(500).get();
+        const jaHoje = logs.docs.some((d) => {
+            const x = d.data() || {};
+            return x.status !== 'falha' && String(x.numero || '').replace('@c.us', '').replace(/\D/g, '').slice(-8) === fim8;
+        });
+        if (jaHoje) return recusa('ja_cobrado_hoje', `${cliente.nome} ja recebeu cobranca hoje neste numero. Dois contatos no mesmo dia, so pelo painel.`);
+
+        const destino = CI.telMascarado(m.telLimpo);
         const parametros = { cliente_id: cliente.id, cliente_nome: cliente.nome || cliente.id, offset, texto_hash: m.textoHash };
-        const resumo = `Mandar a cobranca AGORA pelo WhatsApp para ${parametros.cliente_nome}${cliente.base_nome ? ` (${cliente.base_nome})` : ''}. `
+        const curto = `Cobranca agora para ${parametros.cliente_nome} (WhatsApp ${destino}).`;
+        const resumo = `Mandar a cobranca AGORA pelo WhatsApp para ${parametros.cliente_nome}${cliente.base_nome ? ` (${cliente.base_nome})` : ''}, no numero ${destino}. `
             + `Texto que o cliente vai receber:\n\n${m.mensagemCompleta}`
             + (m.segundaMensagem ? `\n\nE logo depois, numa segunda mensagem:\n\n${m.segundaMensagem}` : '');
         // O WhatsApp corta a resposta em 3500: texto que nao cabe inteiro nao se confirma as cegas.
         if (resumo.length > RESUMO_MAX) return recusa('texto_longo', 'O texto desta cobranca e longo demais para mostrar inteiro aqui. Cobre pelo botao do painel.');
-        return { parametros, resumo };
+        return { parametros, resumo, curto };
     }
 
     const PROPOR = { baixa: proporBaixa, promessa: proporPromessa, ocorrencia: proporOcorrencia, gerarOs: proporGerarOs, cobrarAgora: proporCobrarAgora };
@@ -618,6 +639,8 @@ function criarAcoes({
             alvo,
             parametros: p.parametros,
             resumo: p.resumo,
+            // Resumo curto para o "Feito" e o alerta ao dono (o da cobranca leva o texto inteiro do PIX).
+            ...(p.curto ? { resumo_curto: p.curto } : {}),
             hash: assinar(tipo, p.parametros),
             usuario_id: pessoa.id,
             pedida_por: { usuario_id: pessoa.id, nome: pessoa.nome || null, canal: ctx.canal, numero: ctx.numero ? chaveInterna(ctx.numero) : null },
@@ -694,9 +717,9 @@ function criarAcoes({
             if (res.resultado && res.resultado !== 'aplicado') extra = ` (o sistema respondeu: ${res.resultado} — nada novo foi lancado)`;
             if (res.protocolo) extra = ` Protocolo ${res.protocolo}.`;
             if (res.os_numero) extra = ` ${res.os_numero}.`;
-            return `Feito: ${d.resumo}${extra}`;
+            return `Feito: ${d.resumo_curto || d.resumo}${extra}`;
         }
-        if (res.status_http === 0) return 'Nao tive resposta da execucao: ela PODE ter sido feita. Confira no painel ANTES de tentar de novo (pela IA, so daqui a 10 minutos).';
+        if (res.incerta) return 'Nao tive resposta da execucao: ela PODE ter sido feita. Confira no painel ANTES de tentar de novo (pela IA, so daqui a 10 minutos).';
         if (res.codigo === 'precisa_permissao') return `Nao foi feito: ${res.erro || 'passou do seu limite'} (peca permissao no painel).`;
         return `Nao foi feito: ${res.erro || `erro ${res.status_http}`}.`;
     }
@@ -705,7 +728,7 @@ function criarAcoes({
         if (!alertar) return;
         try {
             if (agora() - (await ligadaEm()) >= SEMANA_MS) return;
-            await alertar('ia_acao_executada', `IA (1a semana) ${res.ok ? 'EXECUTOU' : 'TENTOU'}: ${d.resumo} Pedida por ${d.pedida_por?.nome || d.usuario_id} via ${canal}. `
+            await alertar('ia_acao_executada', `IA (1a semana) ${res.ok ? 'EXECUTOU' : 'TENTOU'}: ${d.resumo_curto || d.resumo} Pedida por ${d.pedida_por?.nome || d.usuario_id} via ${canal}. `
                 + `Resultado: ${res.ok ? 'ok' : `falhou (${res.codigo || res.status_http})`}.`);
         } catch (e) {
             console.error('⚠️ IA acoes: alerta ao dono falhou:', e?.message || e);
@@ -770,7 +793,9 @@ function criarAcoes({
             }
             const res = resumoResultado(r);
             // Sem resposta = nao se sabe se rodou: 'incerta' (barra repetir o mesmo alvo por 10 min).
-            const estado = res.ok ? 'executada' : (res.status_http === 0 ? 'incerta' : 'falhou');
+            // Na cobranca, 5xx tambem: a mensagem pode ter saido antes do erro (WhatsApp lento).
+            res.incerta = !res.ok && (res.status_http === 0 || (d.tipo === 'cobrarAgora' && res.status_http >= 500));
+            const estado = res.ok ? 'executada' : (res.incerta ? 'incerta' : 'falhou');
             const tf = agora();
             const fim = new Date(tf).toISOString();
             const marca = res.ok ? { executada_em: fim } : (estado === 'incerta' ? { incerta_em: fim, incerta_ms: tf } : { falhou_em: fim });

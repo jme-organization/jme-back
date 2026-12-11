@@ -162,6 +162,8 @@ const MOTIVOS_OS = Object.freeze({
     outro: [],
 });
 
+const MOTIVOS_OS_LISTA = Object.freeze(Object.keys(MOTIVOS_OS));
+
 /** O motivo da OS foi dito no texto? */
 function motivoOsDito(motivo, texto) {
     if (!(motivo in MOTIVOS_OS)) return false;
@@ -171,12 +173,13 @@ function motivoOsDito(motivo, texto) {
     return MOTIVOS_OS[motivo].some((s) => tks.includes(s));
 }
 
-/** A janela da agenda ('manha' | 'tarde') foi dita? ("de manha", "a tarde"; "amanha" nao conta.) */
+/**
+ * A janela da agenda ('manha' | 'tarde') foi dita como PERIODO? "de manha", "pela manha",
+ * "a tarde", "na parte da tarde". "amanha" e "mais tarde" nao contam.
+ */
 function janelaDita(janela, texto) {
-    const tks = palavras(texto);
-    if (janela === 'manha') return tks.includes('manha');
-    if (janela === 'tarde') return tks.includes('tarde');
-    return false;
+    if (janela !== 'manha' && janela !== 'tarde') return false;
+    return new RegExp(`\\b(a|de|pela|na|da|parte da|periodo da)\\s+${janela}\\b`).test(palavras(texto).join(' '));
 }
 
 /** A hora 'HH:MM' foi dita? "14:30", "14h30", "14h", "14 horas" (os dois ultimos so para :00). */
@@ -192,6 +195,6 @@ function horaDita(hora, texto) {
 const dataDita = (iso, texto, agoraMs, maxDias) => dataDitaDetalhe(iso, texto, agoraMs, maxDias) === 'ok';
 
 module.exports = {
-    clienteDito, mesDito, formaDita, formaCanonica, dataDita, dataDitaDetalhe, motivoOsDito, janelaDita, horaDita, MOTIVOS_OS,
+    clienteDito, mesDito, formaDita, formaCanonica, dataDita, dataDitaDetalhe, motivoOsDito, janelaDita, horaDita, MOTIVOS_OS, MOTIVOS_OS_LISTA,
     lerRef, refTexto, lerData, mesCalendario, isoDia, somarDias, palavras, palavrasDoNome, norm, FORMAS,
 };

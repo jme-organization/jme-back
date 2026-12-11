@@ -24,6 +24,8 @@ const jwt = require('jsonwebtoken');
 
 const VALIDADE_S = 60;
 const TIMEOUT_MS = 45_000;   // a baixa da Efi espera a Efi (o painel da 45 s)
+// Cobranca: ate 15 s (numero) + 9 s (digitacao) + 30 s (envio), duas mensagens e 3 s entre elas.
+const TIMEOUT_COBRAR_MS = 120_000;
 
 const enc = encodeURIComponent;
 
@@ -75,7 +77,8 @@ function montarPedido(acao) {
         return {
             metodo: 'POST',
             caminho: `/api/clientes/${enc(p.cliente_id)}/cobrar-individual`,
-            corpo: { offset: p.offset ?? 0, texto_hash: p.texto_hash },
+            // `chave` da acao: a rota reserva em log_cobrancas antes de enviar (repetir nunca cobra duas vezes).
+            corpo: { chave: `ia-${acao.id}`, offset: p.offset ?? 0, texto_hash: p.texto_hash },
         };
     }
     throw new Error(`tipo de acao desconhecido: ${acao.tipo}`);
@@ -113,7 +116,7 @@ function criarExecutor({ db, baseUrl, segredo = () => require('../../middleware/
                 method: pedido.metodo,
                 headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
                 body: JSON.stringify(pedido.corpo),
-                signal: AbortSignal.timeout(timeoutMs),
+                signal: AbortSignal.timeout(acao.tipo === 'cobrarAgora' ? Math.max(timeoutMs, TIMEOUT_COBRAR_MS) : timeoutMs),
             });
         } catch (e) {
             return { status: 0, corpo: { ok: false, codigo: 'sem_resposta', erro: e?.name === 'TimeoutError' ? 'tempo esgotado' : 'falha de conexao interna' }, pedido };
