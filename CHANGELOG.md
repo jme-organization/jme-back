@@ -5,6 +5,8 @@ Todas as mudanças relevantes deste projeto. Formato baseado em
 
 ## [Não lançado]
 
+## [1.25.0] - 2026-12-10
+
 ### Adicionado
 
 - Ações da IA, fatia 2: `gerarOs` (gera OS de uma ocorrência em aberto pelo protocolo, com motivo e, se dita, a agenda com técnico; recusa com `OS_ENABLED` desligada sem criar pendente) e `cobrarAgora` (manda a cobrança individual; o resumo mostra o texto exato que o cliente vai receber; cliente fora da lista ou do ciclo é recusado igual ao botão). Mesmo mecanismo da #20: proposta, SIM/Confirmar e a rota do botão (#25)
