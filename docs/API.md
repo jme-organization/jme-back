@@ -1159,7 +1159,7 @@ Não é rota HTTP: é um assistente dentro do WhatsApp (`services/iaWhatsapp/`).
 
   POP pelo nome ("JME", "OURO-PE", id) segue a regra única de `services/popNome.js`, com a lista `carregarPopsConhecidos` da porta.
   Resposta compacta: total + primeira página (20, `proximo_cursor` para a próxima), só os campos que o modelo usa; nunca CPF,
-  senha nem telefone. Cada resultado fica de 1 a 5 min em memória por (ferramenta, escopo, filtro), para não reler o Firestore.
+  senha nem telefone (na `descricao` de ocorrência/OS, sequência de 8+ dígitos vira `[numero]`; suspensos sem rua). Ocorrências e OS paginam por `cursor`/`proximo_cursor`. `numerosDoPainel` não dá quedas nem sinal (vai `sem_dado` com aviso para usar `quedasDoDia`); `pop` que não resolve = `erro: 'POP desconhecido'`. Cada resultado fica de 1 a 5 min em memória por (ferramenta, escopo, filtro) — falha, 30 s; cheio, sai só a entrada mais antiga.
 - **Variáveis (`.env`, nunca no repo):** `IA_WHATSAPP_ENABLED`, `ANTHROPIC_API_KEY`, `IA_TETO_USD` (padrão 90). Modelo: `claude-sonnet-5-5`.
 - **Teto de custo:** gasto acumulado em `config/ia_custo` (`gasto_usd`, `teto_usd`, `desligada`). Ao chegar no teto a IA desliga e o
   `alertaService` avisa. Para religar: zerar `gasto_usd` e pôr `desligada: false` nesse documento.
