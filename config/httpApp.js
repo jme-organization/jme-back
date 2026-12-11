@@ -50,6 +50,14 @@ function configurarHttp(app, opcoes = {}) {
     app.use(cors({ origin: (origin, cb) => cb(null, origemPermitida(origin)), credentials: true }));
 
     app.use(rateLimiter);
+    app.use((req, res, next) => {
+        if (req.path === '/api/status-stream') return portaSse(req, res, next);
+        if (PUBLIC_PATHS.includes(req.path)) return next();
+        requireAuth(req, res, next);
+    });
+    // Issue #27: o corpo so e lido DEPOIS da porta de auth (que olha so cabecalhos),
+    // entao anonimo em rota protegida toma 401 sem o servidor parsear 7-10 MB.
+    // Rotas publicas (login etc.) passam pela porta e seguem com o limite de sempre.
     // Revisao 2 do PR #83, item 1: o upload de documento (base64 de ate 5 MB = ~6,7 MB)
     // tem teto proprio de 7 MB; o resto segue com 10 MB. Passou = 413.
     const jsonUpload = express.json({ limit: '7mb' });
@@ -59,11 +67,6 @@ function configurarHttp(app, opcoes = {}) {
     const formPadrao = express.urlencoded({ extended: true, limit: '10mb' });
     app.use((req, res, next) => (ROTA_UPLOAD.test(req.path) ? formUpload : formPadrao)(req, res, next));
 
-    app.use((req, res, next) => {
-        if (req.path === '/api/status-stream') return portaSse(req, res, next);
-        if (PUBLIC_PATHS.includes(req.path)) return next();
-        requireAuth(req, res, next);
-    });
     // Logado: teto por pessoa (o anonimo ja passou pelo teto por IP acima).
     app.use(rateLimiter.limitePorPessoa);
 
