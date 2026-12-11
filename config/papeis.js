@@ -87,6 +87,10 @@ const PERMISSOES = {
     // Chat do assistente de IA no painel (somente leitura, plano ia-whatsapp + F-37).
     // As ferramentas leem todos os POPs e valores: so dono/administrador; nao pedivel.
     'ia.usar':               { grupo: 'leitura', pedivel: false, soAcessoTotal: true, descricao: 'Usar o assistente de IA do painel (so consulta; le todos os POPs)' },
+    // Pedir ACAO a IA (issue #20, flag IA_ACOES_ENABLED): ela propoe, a pessoa confirma.
+    // A permissao da acao em si (baixar, promessa.gerenciar, ocorrencia.abrir) e
+    // conferida de novo na execucao, pela porta da rota do botao.
+    'ia.agir':               { grupo: 'escrita', pedivel: false, soAcessoTotal: true, descricao: 'Pedir acoes ao assistente de IA (baixa, promessa, ocorrencia), sempre com confirmacao' },
 };
 
 // Chave do limite = `<permissao>.<campo>`. Acesso total ignora limite.
