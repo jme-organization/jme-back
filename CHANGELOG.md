@@ -5,6 +5,8 @@ Todas as mudanças relevantes deste projeto. Formato baseado em
 
 ## [Não lançado]
 
+## [1.22.0] - 2026-12-10
+
 ### Adicionado
 
 - Assistente de IA (painel e WhatsApp) lê o que o painel mostra, só leitura e no escopo de POP de quem pergunta: ONUs esperando autorização, quem está fora agora e quedas do dia, clientes por situação (vencidos, inadimplentes, bloqueados, em promessa, suspensos), promessas, ocorrências e OS abertas e os números do painel (#13)
