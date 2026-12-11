@@ -130,7 +130,7 @@ module.exports = function requireAuth(req, res, next) {
             // O payload segue na requisicao (req.usuario); quem e a pessoa, o que
             // ela pode e se a sessao foi revogada e decidido no middleware/permissao.js.
             const sessao = classificarToken(jwt.verify(token, segredo, { algorithms: ['HS256'] }));
-            if (sessao) {
+            if (sessao && tokenIaAceito(req, sessao)) {
                 req.usuario = sessao;
                 return next();
             }
@@ -164,7 +164,37 @@ function classificarToken(p) {
     return null;
 }
 
+// Token de execucao de acao da IA (issue #20, services/iaWhatsapp/executorAcoes.js):
+// pessoa comum + `ia_acao`/`ia_rota`. So vale se TUDO bater:
+//   - conexao direta de loopback (o Caddy fala com `app:3001` pela rede do
+//     Docker, nunca de 127.0.0.1) e sem cabecalho de proxy;
+//   - exatamente o metodo + caminho em que foi emitido;
+//   - validade de no maximo 60 s;
+//   - uma vez so (jti guardado em memoria ate expirar; o executor roda no
+//     mesmo processo, entao a memoria do processo basta).
+// Token sem nenhum dos dois campos = login normal, segue como sempre.
+const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
+const VALIDADE_MAX_IA_S = 60;
+const jtisIaUsados = new Map();   // jti -> expira (ms)
+
+function tokenIaAceito(req, sessao) {
+    if (sessao.ia_acao === undefined && sessao.ia_rota === undefined) return true;
+    if (sessao.tipo !== 'pessoa' || typeof sessao.ia_acao !== 'string' || typeof sessao.ia_rota !== 'string') return false;
+    if (typeof sessao.jti !== 'string' || !Number.isFinite(sessao.exp) || !Number.isFinite(sessao.iat)) return false;
+    if (sessao.exp - sessao.iat > VALIDADE_MAX_IA_S) return false;
+    if (!LOOPBACK.has(String(req.socket?.remoteAddress || ''))) return false;
+    const h = req.headers || {};
+    if (h['x-forwarded-for'] !== undefined || h.forwarded !== undefined || h['x-real-ip'] !== undefined) return false;
+    if (`${req.method} ${req.path}` !== sessao.ia_rota) return false;
+    const agora = Date.now();
+    for (const [j, ate] of jtisIaUsados) if (ate <= agora) jtisIaUsados.delete(j);
+    if (jtisIaUsados.has(sessao.jti)) return false;
+    jtisIaUsados.set(sessao.jti, sessao.exp * 1000);
+    return true;
+}
+
 module.exports.classificarToken = classificarToken;
+module.exports.tokenIaAceito = tokenIaAceito;
 
 module.exports.segredoJwt = segredoJwt;
 module.exports.temAlgumSegredo = temAlgumSegredo;

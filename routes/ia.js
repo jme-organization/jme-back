@@ -4,7 +4,9 @@
 // Plano: .specs/planos/ia-whatsapp.md (leitura) + F-37 do painel.
 //
 //   GET  /api/ia/estado  -> { ok, ligada, motivo, mensagem }
-//   POST /api/ia/chat    { texto } -> { ok, resposta, ferramentas }
+//   POST /api/ia/chat    { texto } -> { ok, resposta, ferramentas[, acao_pendente] }
+//   POST /api/ia/acoes/:id/confirmar  -> executa a acao proposta (issue #20), SEM modelo
+//   POST /api/ia/acoes/:id/cancelar   -> cancela a acao proposta, SEM modelo
 //
 // Permissao `ia.usar` (config/papeis.js), so dono/administrador e nunca avulsa
 // (soAcessoTotal). Defesa em profundidade: as ferramentas de cliente (consultarCliente
@@ -20,7 +22,7 @@ const { falhou } = require('../helpers/erroHttp');
 const escopo = require('../middleware/permissao');
 const { criarIaPainel } = require('../services/iaWhatsapp/painel');
 
-// `opcoes.servico` e so para teste (o ctx das rotas e um Proxy nos testes de porta).
+// `opcoes.servico` e `opcoes.acoes` sao so para teste (o ctx das rotas e um Proxy nos testes de porta).
 module.exports = function setupRotasIa(app, ctx = {}, opcoes = {}) {
     const obterDb = () => ctx.db || require('../config/firebase').db;
     // Ferramentas compartilhadas com a IA do WhatsApp (index.js -> ctx.iaFerramentas):
@@ -29,12 +31,19 @@ module.exports = function setupRotasIa(app, ctx = {}, opcoes = {}) {
         const f = ctx.iaFerramentas;
         return f && Array.isArray(f.definicoes) && typeof f.executar === 'function' ? f : null;
     };
+    // Acoes da IA (issue #20): instancia unica com o WhatsApp (index.js -> ctx.iaAcoes).
+    const acoesDoCtx = () => {
+        const a = opcoes.acoes || ctx.iaAcoes;
+        // Marca de verdade (o ctx dos testes de porta e um Proxy que "tem" tudo).
+        return a && a.tipo === 'iaAcoes' ? a : null;
+    };
     let servico = null;
     const obterServico = () => {
         if (!servico) {
             servico = opcoes.servico || criarIaPainel({
                 db: obterDb(),
                 ferramentas: ferramentasDoCtx(),
+                acoes: acoesDoCtx(),
                 alertar: (evento, texto) => require('../services/alertaService').notificar(evento, texto),
             });
         }
@@ -84,4 +93,36 @@ module.exports = function setupRotasIa(app, ctx = {}, opcoes = {}) {
             return falhou(res, e, 'ia chat', { ok: false });
         }
     });
+
+    // ── acoes com confirmacao (issue #20) ──
+    // Rota sem modelo: confere dono, validade e hash, marca 'confirmada' numa
+    // transacao e executa pela rota do botao (mesma porta, origem 'ia'). A
+    // execucao recusada pela porta volta com o MESMO status (403 sem permissao,
+    // 403 precisa_permissao do limite...), menos 401/5xx/sem resposta = 502
+    // (401 aqui nao e sessao do painel vencida e nao pode deslogar ninguem).
+    const statusDaExecucao = (s) => (s === 0 || s === 401 || s >= 500 ? 502 : s);
+
+    async function acaoRota(req, res, fazer) {
+        if (barrar(req, res)) return undefined;
+        const acoes = acoesDoCtx();
+        if (!acoes || !acoes.habilitadas()) {
+            return res.status(503).json({ ok: false, erro: 'Ações pela IA desligadas no servidor (IA_ACOES_ENABLED).', codigo: 'ia_acoes_desligada' });
+        }
+        const ator = req.ator || {};
+        try {
+            const r = await fazer(acoes, { id: String(req.params.id), pessoa: { id: ator.id, nome: ator.nome, acesso: req.acesso }, canal: 'painel' });
+            if (r.ok) return res.json({ ok: true, mensagem: r.mensagem, acao: r.acao });
+            const corpo = r.execucao?.corpo && typeof r.execucao.corpo === 'object' ? r.execucao.corpo : {};
+            return res.status(statusDaExecucao(r.execucao?.status ?? 0)).json({
+                ok: false, erro: r.mensagem, codigo: corpo.codigo || 'execucao_falhou', acao: r.acao,
+                ...(corpo.permissao ? { permissao: corpo.permissao } : {}), ...(corpo.limite ? { limite: corpo.limite } : {}),
+            });
+        } catch (e) {
+            if (e && e.name === 'ErroAcao') return res.status(e.status).json({ ok: false, erro: e.message, codigo: e.codigo });
+            return falhou(res, e, 'ia acao', { ok: false });
+        }
+    }
+
+    app.post('/api/ia/acoes/:id/confirmar', (req, res) => acaoRota(req, res, (a, p) => a.confirmar(p)));
+    app.post('/api/ia/acoes/:id/cancelar', (req, res) => acaoRota(req, res, (a, p) => a.cancelar(p)));
 };

@@ -180,15 +180,30 @@ app.get('/api/status', (req, res) => {
 const iaFerramentas = require('./services/iaWhatsapp/ferramentas').criarFerramentas({
     db: firebaseDb, sgp: require('./services/sgpService'), olt: require('./services/oltHuawei'),
 });
+// Acoes da IA com confirmacao (issue #20): UMA instancia para o WhatsApp e o painel.
+// Desligada ate IA_ACOES_ENABLED=true. A execucao chama a propria API em 127.0.0.1
+// (a rota do botao, com a porta de permissao e a auditoria de sempre).
+const iaAcoesModulo = require('./services/iaWhatsapp/acoes');
+const iaAcoes = iaAcoesModulo.criarAcoes({
+    db: firebaseDb,
+    executor: require('./services/iaWhatsapp/executorAcoes').criarExecutor({
+        db: firebaseDb, baseUrl: () => `http://127.0.0.1:${process.env.PORT || 3001}`,
+    }),
+    resolverClienteSgp: iaFerramentas.resolverCliente,
+    alertar: (evento, texto) => alertaService.notificar(evento, texto),
+});
+// Primeira vez com a flag ligada: guarda a data (alerta ao dono na 1a semana).
+if (iaAcoesModulo.habilitadas()) iaAcoes.ligadaEm().catch(e => console.error('⚠️ IA acoes (ligada_em):', e.message));
 const iaWhatsapp = iaWhatsappModulo.criarIaWhatsapp({
     db: firebaseDb,
     ferramentas: iaFerramentas,
+    acoes: iaAcoes,
     enviar: (jid, texto) => comTimeout(client.sendMessage(jid, texto, { linkPreview: false }), 30000, `ia sendMessage ${jid}`),
     alertar: (evento, texto) => alertaService.notificar(evento, texto),
 });
 
 const ctxRotas = {
-    db: firebaseDb, dataPath: DATA_PATH, banco, ADMINISTRADORES, iaFerramentas,
+    db: firebaseDb, dataPath: DATA_PATH, banco, ADMINISTRADORES, iaFerramentas, iaAcoes,
     dbRelatorio: banco.dbRelatorio, dbListarChamados: banco.dbListarChamados,
     dbAtualizarChamado: banco.dbAtualizarChamado,
     dbSalvarAtendimentoHumano: banco.dbSalvarAtendimentoHumano,

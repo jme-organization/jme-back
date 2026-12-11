@@ -15,6 +15,7 @@ const COLECAO = 'ia_sessoes';
 const TTL_MS = 15 * 60 * 1000;
 const MAX_MENSAGENS_HISTORICO = 12;
 const MAX_CHARS_MENSAGEM = 2000;
+const ACAO_MOSTRADA_MS = 2 * 60 * 1000;   // o SIM tem que vir logo depois do resumo
 
 function criarSessoes({ db, agora = () => Date.now() }) {
     const historicos = new Map();
@@ -49,6 +50,23 @@ function criarSessoes({ db, agora = () => Date.now() }) {
         await ref(numero).delete();
     }
 
+    /**
+     * Acao mostrada na ULTIMA mensagem do bot (issue #20): o SIM so confirma ela.
+     * Toda resposta do bot regrava (id ou null). Fica no Firestore com a sessao.
+     */
+    async function mostrarAcao(numero, acaoId) {
+        await ref(numero).set({ acao_mostrada: acaoId || null, acao_mostrada_ms: acaoId ? agora() : null }, { merge: true });
+    }
+
+    /** A acao mostrada, se foi mostrada ha no maximo 2 min. */
+    async function acaoMostrada(numero) {
+        const snap = await ref(numero).get();
+        const d = snap.exists ? snap.data() || {} : {};
+        const v = d.acao_mostrada;
+        if (typeof v !== 'string' || !v) return null;
+        return Number(d.acao_mostrada_ms) > agora() - ACAO_MOSTRADA_MS ? v : null;
+    }
+
     function historico(numero) {
         return [...(historicos.get(chave(numero)) || [])];
     }
@@ -62,7 +80,7 @@ function criarSessoes({ db, agora = () => Date.now() }) {
         historicos.set(k, lista);
     }
 
-    return { abrir, ativa, renovar, fechar, historico, guardarTurno };
+    return { abrir, ativa, renovar, fechar, historico, guardarTurno, mostrarAcao, acaoMostrada };
 }
 
-module.exports = { criarSessoes, TTL_MS, COLECAO };
+module.exports = { criarSessoes, TTL_MS, COLECAO, ACAO_MOSTRADA_MS };
