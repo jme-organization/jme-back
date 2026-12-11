@@ -1,0 +1,138 @@
+// services/iaWhatsapp/evidencia.js
+// =====================================================
+// Defesa contra prompt injection das acoes da IA (issue #20).
+//
+// Toda acao proposta tem que ter os parametros DITOS PELA PESSOA, nunca tirados
+// do que uma ferramenta devolveu (nome, observacao, conversa de cliente, campo
+// do SGP sao DADO). Aqui so ha funcoes puras que conferem isso contra o texto
+// que a pessoa digitou:
+//   - o cliente: todas as palavras do nome nas mensagens DELA desta conversa
+//     (turno atual + turnos anteriores dela na memoria curta), para valer
+//     "escolhido por ele na lista" ("o Pereira" depois de "baixa do Joao");
+//   - o mes, a forma de pagamento e a data da promessa: na mensagem do TURNO
+//     ATUAL. O que manda executar tem que ter sido dito agora.
+// A resposta da IA (role assistant) nunca entra no corpus.
+// =====================================================
+'use strict';
+
+const MESES = ['janeiro', 'fevereiro', 'marco', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
+const ABREV = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
+const PARADAS = new Set(['de', 'da', 'do', 'das', 'dos', 'e', 'o', 'a']);
+
+// Formas aceitas = as do botao do painel (PainelDatas: pix, boleto, dinheiro, cartao, carne).
+// 'efi' fica de fora: e a baixa com parcela da Efi, que so o painel monta.
+const FORMAS = Object.freeze({
+    pix: ['pix'],
+    dinheiro: ['dinheiro', 'especie', 'cash'],
+    'cartão': ['cartao', 'credito', 'debito'],
+    boleto: ['boleto'],
+    'carnê': ['carne'],
+});
+
+const norm = (s) => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+const palavras = (s) => norm(s).split(/[^a-z0-9]+/).filter(Boolean);
+
+/** Palavras significativas de um nome (sem "de", "da"...). */
+const palavrasDoNome = (s) => palavras(s).filter((p) => !PARADAS.has(p));
+
+/** Todas as palavras do `cliente` aparecem nos textos da pessoa? */
+function clienteDito(cliente, textos) {
+    const tks = palavrasDoNome(cliente);
+    if (!tks.length) return false;
+    const corpus = new Set([].concat(textos || []).flatMap(palavras));
+    return tks.every((t) => corpus.has(t));
+}
+
+const hojeBrt = (ms) => new Date(ms - 3 * 60 * 60 * 1000);
+
+/** { mes, ano } do mes do calendario em BRT, `desloc` meses antes/depois. */
+function mesCalendario(agoraMs, desloc = 0) {
+    const d = hojeBrt(agoraMs);
+    const total = d.getUTCFullYear() * 12 + d.getUTCMonth() + desloc;
+    return { mes: (total % 12) + 1, ano: Math.floor(total / 12) };
+}
+
+/** 'MM/AAAA' ou 'MM-AAAA' -> { mes, ano } | null. */
+function lerRef(ref) {
+    const m = String(ref ?? '').trim().match(/^(\d{1,2})[/-](\d{4})$/);
+    if (!m || +m[1] < 1 || +m[1] > 12) return null;
+    return { mes: +m[1], ano: +m[2] };
+}
+
+const refTexto = ({ mes, ano }) => `${String(mes).padStart(2, '0')}/${ano}`;
+
+/**
+ * O mes `ref` foi dito no texto? Pelo nome ("novembro", "nov"), numero com ano
+ * ("11/2026", "11/26") ou relativo ao calendario de hoje em BRT ("este mes",
+ * "mes passado").
+ */
+function mesDito(ref, texto, agoraMs) {
+    const r = lerRef(ref);
+    if (!r) return false;
+    const tks = palavras(texto);
+    if (tks.includes(MESES[r.mes - 1]) || tks.includes(ABREV[r.mes - 1])) return true;
+    const t = norm(texto);
+    const aa = String(r.ano).slice(-2);
+    if (new RegExp(`(^|[^0-9])0?${r.mes}\\s*[/-]\\s*(${r.ano}|${aa})([^0-9]|$)`).test(t)) return true;
+    const atual = mesCalendario(agoraMs, 0);
+    const anterior = mesCalendario(agoraMs, -1);
+    const igual = (x) => x.mes === r.mes && x.ano === r.ano;
+    if (igual(atual) && /\b(este|esse|neste|nesse|deste|desse)\s+mes\b|\bmes\s+(atual|corrente)\b/.test(t)) return true;
+    if (igual(anterior) && /\bmes\s+(passado|anterior)\b|\bultimo\s+mes\b/.test(t)) return true;
+    return false;
+}
+
+/** Forma canonica (a do painel) de um texto livre, ou null. */
+function formaCanonica(v) {
+    const tks = palavras(v);
+    for (const [canon, sinonimos] of Object.entries(FORMAS)) {
+        if (sinonimos.some((s) => tks.includes(s))) return canon;
+    }
+    return null;
+}
+
+/** A forma canonica `forma` foi dita no texto (ou um sinonimo dela)? */
+function formaDita(forma, texto) {
+    const sinonimos = FORMAS[forma];
+    if (!sinonimos) return false;
+    const tks = palavras(texto);
+    return sinonimos.some((s) => tks.includes(s));
+}
+
+const isoDia = (ms) => hojeBrt(ms).toISOString().slice(0, 10);
+const somarDias = (iso, n) => new Date(Date.parse(`${iso}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
+
+/** 'AAAA-MM-DD' real (dia existe) ou null. */
+function lerData(v) {
+    const m = String(v ?? '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return null;
+    const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+    if (d.getUTCFullYear() !== +m[1] || d.getUTCMonth() !== +m[2] - 1 || d.getUTCDate() !== +m[3]) return null;
+    return `${m[1]}-${m[2]}-${m[3]}`;
+}
+
+/**
+ * A data `iso` foi dita no texto? "hoje", "amanha", "depois de amanha",
+ * "dia 15", "15/12", "15/12/2026", "15 de dezembro".
+ */
+function dataDita(iso, texto, agoraMs) {
+    const data = lerData(iso);
+    if (!data) return false;
+    const t = norm(texto);
+    const hoje = isoDia(agoraMs);
+    if (data === hoje && /\bhoje\b/.test(t)) return true;
+    if (data === somarDias(hoje, 2) && /\bdepois\s+de\s+amanha\b/.test(t)) return true;
+    if (data === somarDias(hoje, 1) && /\bamanha\b/.test(t) && !/\bdepois\s+de\s+amanha\b/.test(t)) return true;
+    const dia = +data.slice(8, 10);
+    const mes = +data.slice(5, 7);
+    const nd = `0?${dia}`;
+    if (new RegExp(`\\bdia\\s+${nd}\\b`).test(t)) return true;
+    if (new RegExp(`(^|[^0-9])${nd}\\s*[/-]\\s*0?${mes}([^0-9]|$)`).test(t)) return true;
+    if (new RegExp(`(^|[^0-9])${nd}\\s+de\\s+(${MESES[mes - 1]}|${ABREV[mes - 1]})\\b`).test(t)) return true;
+    return false;
+}
+
+module.exports = {
+    clienteDito, mesDito, formaDita, formaCanonica, dataDita,
+    lerRef, refTexto, lerData, mesCalendario, isoDia, somarDias, palavras, palavrasDoNome, norm, FORMAS,
+};
