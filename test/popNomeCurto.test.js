@@ -146,15 +146,43 @@ describe('popPermitido', () => {
 
 describe('popParaLista e popsDoFiltro', () => {
     test('?pop= curto ou completo, para usuario salvo de qualquer jeito: devolve o docId resolvido', () => {
-        assert.deepStrictEqual(escopo.popParaLista(reqDe(['JME-PE']), 'JME'), { pop: '1' });
-        assert.deepStrictEqual(escopo.popParaLista(reqDe(['JME']), 'JME-PE'), { pop: '1' });
-        assert.deepStrictEqual(escopo.popParaLista(reqDe(['JME']), '1'), { pop: '1' });
-        assert.deepStrictEqual(escopo.popParaLista(reqDe(['JME'])), { pop: '1' }, 'sem ?pop=, o unico POP dele');
+        assert.deepStrictEqual(escopo.popParaLista(reqDe(['JME-PE']), 'JME'), { pop: 'docid:1' });
+        assert.deepStrictEqual(escopo.popParaLista(reqDe(['JME']), 'JME-PE'), { pop: 'docid:1' });
+        assert.deepStrictEqual(escopo.popParaLista(reqDe(['JME']), '1'), { pop: 'docid:1' });
+        assert.deepStrictEqual(escopo.popParaLista(reqDe(['JME'])), { pop: 'docid:1' }, 'sem ?pop=, o unico POP dele');
         assert.deepStrictEqual(escopo.popParaLista(reqDe(null), 'JME'), { pop: 'JME' }, 'todos os POPs: passa o texto');
         assert.deepStrictEqual(escopo.popParaLista(reqDe(['JME'], null), 'JME'), { pop: 'JME' }, 'sem lista: so o exato');
         assert.strictEqual(escopo.popParaLista(reqDe(['JME'], null), 'JME-PE').status, 403);
         assert.strictEqual(escopo.popParaLista(reqDe(['JME']), 'MANO').status, 403);
         assert.strictEqual(escopo.popParaLista(reqDe(['JME']), 'MANO-PE').status, 403);
+    });
+
+    test('docId marcado: a consulta acha por docId so (docId de um = id do SGP de outro)', () => {
+        const cruzados = [{ docId: '1', id: 7, nome: 'JME-PE' }, { docId: '5', id: 1, nome: 'OURO-PE' }];
+        const escolha = escopo.popParaLista(reqDe(['JME'], cruzados), 'JME');
+        assert.deepStrictEqual(escolha, { pop: 'docid:1' });
+        const lista = { pops: cruzados, completa: true };
+        assert.strictEqual(popNome.resolverNaLista(escolha.pop, lista)?.nome, 'JME-PE');
+        assert.strictEqual(popNome.resolverNaLista('1', lista), null, 'sem a marca, "1" e ambiguo');
+        assert.strictEqual(popNome.resolverNaLista('docid:9', lista), null, 'docId que nao existe');
+        assert.strictEqual(popNome.resolverNaLista('docid:1', { pops: cruzados, completa: false })?.nome, 'JME-PE', 'lista incompleta tambem');
+        // Objeto do popPorId (id = docId) e da copia (id do SGP): o docId decide.
+        assert.strictEqual(popNome.resolverObjeto({ id: '1', docId: '1', nome: 'JME-PE' }, cruzados)?.nome, 'JME-PE');
+        assert.strictEqual(popNome.resolverObjeto({ id: 7, docId: '1' }, cruzados)?.nome, 'JME-PE');
+        assert.strictEqual(popNome.resolverObjeto({ id: 7, docId: '5' }, cruzados), null, 'id de outro POP');
+        assert.strictEqual(escopo.popPermitido(reqDe(['JME'], cruzados), { id: '1', docId: '1', nome: 'JME-PE' }), true);
+        assert.strictEqual(escopo.popPermitido(reqDe(['JME'], cruzados), { id: '5', docId: '5', nome: 'OURO-PE' }), false);
+    });
+
+    test('sgp_pops vazio = sem lista: o exato (nome incluso) continua valendo', () => {
+        const req = reqDe(['JME-PE'], []);
+        assert.strictEqual(escopo.popPermitido(req, { id: '1', docId: '1', nome: 'JME-PE' }), true);
+        assert.strictEqual(escopo.popPermitido(req, 'JME-PE'), true);
+        assert.strictEqual(escopo.popPermitido(req, { id: '3', nome: 'MANO-PE' }), false);
+        assert.deepStrictEqual(escopo.popParaLista(req, 'JME-PE'), { pop: 'JME-PE' });
+        assert.deepStrictEqual(escopo.popParaLista(req), { pop: 'JME-PE' });
+        assert.strictEqual(escopo.popParaLista(req, 'MANO-PE').status, 403);
+        assert.strictEqual(escopo.popPermitido(reqDe(['JME'], []), { id: '1', nome: 'JME-PE' }), false, 'curto sem lista nao casa');
     });
 
     test('curto ambiguo: o outro POP do mesmo prefixo da 403', () => {
@@ -181,7 +209,7 @@ describe('popParaLista e popsDoFiltro', () => {
         assert.strictEqual(escopo.popParaLista(req, 'JME-PB').status, 403);
         assert.strictEqual(escopo.popParaLista(req, '4').status, 403);
         const escolha = escopo.popParaLista(req, 'JME');
-        assert.deepStrictEqual(escolha, { pop: '1' });
+        assert.deepStrictEqual(escolha, { pop: 'docid:1' });
         // A gestao recebe o docId e le a MESMA lista: so o JME-PE.
         const gestao = require('../services/gestao/clientes');
         const r = await gestao.listarClientes(dbv, { pop: escolha.pop });

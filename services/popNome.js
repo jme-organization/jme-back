@@ -53,27 +53,31 @@ function resolverPop(valor, pops) {
     return porCurto.length === 1 ? porCurto[0] : null;
 }
 
-/** O POP da lista cujo id ou docId e exatamente `valor` (nunca pelo nome), ou null. */
-function porId(valor, pops) {
-    const alvo = semAcento(valor);
-    const achados = distintos(pops.filter((p) => [p.id, p.docId].some((v) => !vazio(v) && semAcento(v) === alvo)));
-    return achados.length === 1 ? achados[0] : null;
-}
+/** POPs distintos da lista cujo `campo` e exatamente `valor`. */
+const comCampo = (valor, pops, campo) => distintos(pops.filter((p) => !vazio(p[campo]) && semAcento(p[campo]) === semAcento(valor)));
 
 /**
  * O POP da lista que um objeto { id, docId, nome } representa. O id decide:
- * com id/docId preenchido, ele TEM que achar um POP conhecido (senao null, mesmo
- * que o nome case com algum) e o nome, se resolver, tem que dar no mesmo POP.
+ * docId preenchido acha por docId SO; sem ele, o id acha pelo id do SGP (ou,
+ * sem nenhum, pelo docId). Id preenchido que nao acha UM POP conhecido = null,
+ * mesmo que o nome case com algum; o nome, se resolver, tem que dar no mesmo POP.
  * Sem id nem docId, vale o nome (POP da lista do painel: { nome: 'JME' }).
  */
 function resolverObjeto(pop, pops) {
     if (!pop || typeof pop !== 'object' || !Array.isArray(pops)) return null;
     let achado = null;
-    for (const v of [pop.docId, pop.id]) {
-        if (vazio(v)) continue;
-        const r = porId(v, pops);
-        if (!r || (achado && chave(achado) !== chave(r))) return null;
-        achado = r;
+    if (!vazio(pop.docId)) {
+        const r = comCampo(pop.docId, pops, 'docId');
+        if (r.length !== 1) return null;
+        achado = r[0];
+        // id diferente do docId (copia do SGP): tem que ser o id deste mesmo POP.
+        if (!vazio(pop.id) && semAcento(pop.id) !== semAcento(pop.docId)
+            && semAcento(pop.id) !== semAcento(achado.id) && semAcento(pop.id) !== semAcento(achado.docId)) return null;
+    } else if (!vazio(pop.id)) {
+        let r = comCampo(pop.id, pops, 'id');
+        if (!r.length) r = comCampo(pop.id, pops, 'docId');
+        if (r.length !== 1) return null;
+        achado = r[0];
     }
     if (vazio(pop.nome)) return achado;
     const peloNome = resolverPop(pop.nome, pops);
@@ -90,8 +94,10 @@ const resolver = (pop, pops) => (pop && typeof pop === 'object' ? resolverObjeto
  * pela lista conhecida (regra do topo). Objeto com id/docId e lista conhecida:
  * o id decide — o nome do objeto nao casa sozinho (id desconhecido = fora).
  */
-function casaPop(valor, pop, pops) {
+function casaPop(valor, pop, listaPops) {
     if (vazio(valor) || !pop) return false;
+    // Lista vazia (sgp_pops ainda nao sincronizado) = sem lista: so o exato, nome incluso.
+    const pops = Array.isArray(listaPops) && listaPops.length ? listaPops : null;
     const alvo = semAcento(valor);
     const temId = typeof pop === 'object' && (!vazio(pop.id) || !vazio(pop.docId));
     const campos = typeof pop !== 'object' ? [pop]
@@ -150,8 +156,20 @@ async function carregarPops(db) {
     return completa ? pops : null;
 }
 
-/** POP resolvido contra a lista de `carregarLista`: incompleta = so exato (nome/id/docId). */
+// POP ja resolvido e conferido pela porta (popParaLista): segue marcado com o
+// docId, e a consulta de baixo acha por docId SO — sem cair no id do SGP ou no
+// nome de outro POP (docId "1" de um e id 1 de outro nao viram ambiguidade).
+const MARCA_DOCID = 'docid:';
+const marcarDocId = (docId) => `${MARCA_DOCID}${docId}`;
+const docIdMarcado = (valor) => (typeof valor === 'string' && valor.startsWith(MARCA_DOCID) ? valor.slice(MARCA_DOCID.length) : null);
+
+/**
+ * POP resolvido contra a lista de `carregarLista`: valor marcado = por docId so;
+ * lista incompleta = so exato (nome/id/docId).
+ */
 function resolverNaLista(valor, { pops, completa }) {
+    const docId = docIdMarcado(valor);
+    if (docId !== null) return pops.find((p) => String(p.docId) === docId) || null;
     if (completa) return resolverPop(valor, pops);
     if (vazio(valor)) return null;
     const alvo = semAcento(valor);
@@ -161,6 +179,6 @@ function resolverNaLista(valor, { pops, completa }) {
 
 module.exports = {
     semAcento, nomeCurto, resolverPop, resolverObjeto, resolver, casaPop, chavesDoPop, curtoUnico,
-    carregarPops, carregarLista, resolverNaLista, LIMITE_POPS,
+    carregarPops, carregarLista, resolverNaLista, marcarDocId, docIdMarcado, LIMITE_POPS,
     limparCache: (db) => caches.delete(db),
 };

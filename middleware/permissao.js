@@ -169,7 +169,8 @@ function popsDoFiltro(req, pops = req.popsConhecidos) {
 /**
  * POP de uma lista: devolve { pop } ou { status, corpo }. `?pop=` fora do
  * acesso = 403; sem `?pop=` e com um POP so, usa ele; com varios, pede o POP.
- * Para quem tem POP restrito, o `pop` devolvido e o docId do POP RESOLVIDO na
+ * Para quem tem POP restrito, o `pop` devolvido e o docId MARCADO
+ * (popNome.marcarDocId: a consulta de baixo acha por docId so) do POP RESOLVIDO na
  * lista da porta (issue #11): a consulta de baixo recebe exatamente o POP que
  * foi conferido, nunca o texto (curto) para resolver de novo noutra lista.
  * Sem lista (ilegivel/acima do teto), so o exato, como antes.
@@ -180,9 +181,9 @@ function popParaLista(req, pop) {
     const pops = req.popsConhecidos;
     const negado = { status: 403, corpo: { erro: 'POP fora do seu acesso', codigo: 'pop_negado' } };
     const conferido = (valor) => {
-        if (!Array.isArray(pops)) return popPermitido(req, valor, null) ? { pop: valor } : negado;
+        if (!Array.isArray(pops) || !pops.length) return popPermitido(req, valor, null) ? { pop: valor } : negado;
         const achado = popNome.resolverPop(valor, pops);
-        return achado && popPermitido(req, achado, pops) ? { pop: achado.docId } : negado;
+        return achado && popPermitido(req, achado, pops) ? { pop: popNome.marcarDocId(achado.docId) } : negado;
     };
     if (pop !== undefined && pop !== null && String(pop).trim() !== '') return conferido(pop);
     if (filtro.length === 1) return conferido(filtro[0]);
