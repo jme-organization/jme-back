@@ -28,7 +28,6 @@ const MAX_POR_GRUPO = 5;
 const MAX_ONUS = 40;
 const LIMITE_LISTA_PAINEL = 500;
 const LIMITE_PROMESSAS = 200;
-const TOLERANCIA_INADIMPLENTE = 3;   // mesma regua do alerta do painel (/api/dashboard/alertas)
 const MAX_MEMO = 60;
 const TTL = Object.freeze({ onus: 60_000, rede: 60_000, lista: 120_000, sgp: 300_000, atendimento: 60_000 });
 
@@ -76,8 +75,9 @@ const DEFINICOES = Object.freeze([
     },
     {
         name: 'clientesPorSituacao',
-        description: 'Lista paginada de clientes por situacao: "vencidos" (lista de cobranca do painel, pendente com '
-            + 'vencimento passado), "inadimplentes" (pendente ha mais de 3 dias), "bloqueados" (bloqueados no painel), '
+        description: 'Lista paginada de clientes por situacao: "vencidos" (lista de cobranca do painel, pendente e o dia '
+            + 'de hoje ja passou do dia de vencimento), "inadimplentes" (pendente e hoje passou MAIS DE 3 DIAS do dia de '
+            + 'vencimento: a mesma regua do alerta de inadimplentes do painel), "bloqueados" (bloqueados no painel), '
             + '"promessa" (em promessa de pagamento) ou "suspensos" (contratos suspensos no SGP, todos os POPs). Devolve '
             + 'o TOTAL e so a primeira pagina; para a proxima, passe o `cursor` devolvido.',
         input_schema: {
@@ -174,6 +174,8 @@ function criarFerramentasPainel({ db, agora = () => Date.now(), deps = {} }) {
         os: '../atendimento/os',
         promessa: '../promessaService',
         status: '../statusService',
+        popNome: '../popNome',
+        fttxLista: '../fttxLista',
     };
     const d = {};
     for (const [nome, caminho] of Object.entries(CAMINHOS)) {
@@ -195,7 +197,14 @@ function criarFerramentasPainel({ db, agora = () => Date.now(), deps = {} }) {
         return valor;
     }
 
-    const reqDe = (contexto) => ({ acesso: contexto?.acesso || ACESSO_NENHUM });
+    // "req" das funcoes de escopo da porta. A lista de POPs conhecidos (regra unica
+    // de nome de POP, services/popNome.js) entra como na porta: carregada para quem
+    // tem POP restrito, e tambem quando a pergunta filtra um POP pelo nome.
+    async function reqDe(contexto, { pop } = {}) {
+        const req = { acesso: contexto?.acesso || ACESSO_NENHUM };
+        if (escopo.filtroDePop(req) !== null || texto(pop)) await escopo.carregarPopsConhecidos(db, req);
+        return req;
+    }
     const chaveEscopo = (req) => {
         const f = escopo.filtroDePop(req);
         return f === null ? '*' : f.map(String).sort().join(',');
@@ -210,7 +219,7 @@ function criarFerramentasPainel({ db, agora = () => Date.now(), deps = {} }) {
 
     // ── ONUs esperando autorizacao (POST /api/fttx/nao-autorizadas) ──
     async function onusSemAutorizacao({ pop } = {}, contexto) {
-        const req = reqDe(contexto);
+        const req = await reqDe(contexto, { pop });
         if (!d.fttx.fttxAtivo()) return { indisponivel: 'Integracao FTTH desligada (SGP_APP/SGP_TOKEN ausentes)' };
         // Uma ida a OLT por minuto no maximo, para todos (custa ~13 s la).
         const todas = await lembrar('onus:lista', TTL.onus, () => d.fttx.listarNaoAutorizadas());
@@ -220,13 +229,11 @@ function criarFerramentasPainel({ db, agora = () => Date.now(), deps = {} }) {
         // Mesmo filtro da rota: ONU esperando nao tem cliente, o POP e o da PON.
         const doEscopo = await escopo.filtrarPorPop(req, todas, popDe);
         const filtro = texto(pop);
-        // `pop` pedido casa por nome, id ou nome curto ("JME" de "JME-PE"), como nas listas de gestao.
-        const casaPop = (p) => Boolean(p) && (escopo.popPermitido({ acesso: { pops: [filtro] } }, p)
-            || String(p.nome || '').split('-')[0].trim().toLowerCase() === filtro.toLowerCase());
         const lista = [];
         for (const o of doEscopo) {
             const p = await popDe(o).catch(() => null);
-            if (filtro && !casaPop(p)) continue;
+            // `pop` pedido: a mesma regra do `?pop=` de /api/fttx/onus (nome, id ou curto unico).
+            if (filtro && !d.fttxLista.casaPop(p, filtro, req.popsConhecidos)) continue;
             lista.push({
                 serial: String(o.serial ?? o.sn ?? o.phy_addr ?? o.id ?? '') || null,
                 porta: `0/${o.slot ?? '?'}/${o.pon ?? '?'}`,
@@ -274,7 +281,7 @@ function criarFerramentasPainel({ db, agora = () => Date.now(), deps = {} }) {
     }
 
     async function quedas({ pop, por, dia } = {}, contexto, abertas) {
-        const req = reqDe(contexto);
+        const req = await reqDe(contexto);
         const esc = escopo.popParaLista(req, texto(pop));
         if (esc.status) return respostaDoEscopo(esc);
         const filtros = { pop: esc.pop, por: texto(por), ...(abertas ? { abertas: true } : { dia: texto(dia) }) };
@@ -288,14 +295,6 @@ function criarFerramentasPainel({ db, agora = () => Date.now(), deps = {} }) {
     }
 
     // ── clientes por situacao ──
-    function atrasoDoCiclo(c, hoje, agoraMs) {
-        const venc = parseInt(c.dia_vencimento, 10) || 10;
-        const ciclo = d.status.getCicloAtual(venc, new Date(agoraMs));
-        const ultimo = new Date(Date.UTC(ciclo.anoRef, ciclo.mesRef, 0)).getUTCDate();
-        const vencimento = `${ciclo.anoRef}-${String(ciclo.mesRef).padStart(2, '0')}-${String(Math.min(venc, ultimo)).padStart(2, '0')}`;
-        return { vencimento, dias: Math.round((Date.parse(hoje) - Date.parse(vencimento)) / 86_400_000) };
-    }
-
     // Lista do painel (colecao `clientes`, ~70 docs): o campo `status` direto, como
     // o dashboard (regra 5: listagem nao le historico). Uma consulta com limit.
     async function listaDoPainel(situacao) {
@@ -309,7 +308,7 @@ function criarFerramentasPainel({ db, agora = () => Date.now(), deps = {} }) {
     }
 
     async function clientesPorSituacao({ situacao, pop, cursor } = {}, contexto) {
-        const req = reqDe(contexto);
+        const req = await reqDe(contexto);
         if (!SITUACOES.includes(situacao)) return { erro: `situacao: ${SITUACOES.join(' | ')}` };
 
         if (situacao === 'suspensos') {
@@ -336,22 +335,29 @@ function criarFerramentasPainel({ db, agora = () => Date.now(), deps = {} }) {
 
         if (!(await listaDoPainelLiberada(req))) return { fora_do_acesso: true, aviso: 'A lista de cobranca do painel nao esta no acesso de quem perguntou.' };
         const { docs, truncado } = await listaDoPainel(situacao);
-        const agoraMs = agora();
-        const hoje = diaBrt(agoraMs);
-        let linhas = docs.map((c) => {
-            const a = atrasoDoCiclo(c, hoje, agoraMs);
-            return { id: c.id, nome: c.nome || null, dia_vencimento: c.dia_vencimento ?? null, vencimento: a.vencimento, dias_atraso: a.dias };
-        });
-        if (situacao === 'vencidos') linhas = linhas.filter((l) => l.dias_atraso > 0);
-        if (situacao === 'inadimplentes') linhas = linhas.filter((l) => l.dias_atraso > TOLERANCIA_INADIMPLENTE);
-        linhas.sort((a, b) => b.dias_atraso - a.dias_atraso || String(a.nome).localeCompare(String(b.nome)));
+        // Regua do alerta do painel (/api/dashboard/alertas), a mesma funcao: dia de
+        // hoje (BRT) contra o dia de vencimento. Vencido = passou do dia; inadimplente
+        // = mais de 3 dias depois (statusService.inadimplentePeloDashboard).
+        const diaHoje = new Date(agora() - 3 * 60 * 60 * 1000).getUTCDate();
+        let linhas = docs.map((c) => ({
+            id: c.id, nome: c.nome || null, dia_vencimento: c.dia_vencimento ?? null,
+            dias_apos_vencimento: d.status.diasAposVencimento(c, diaHoje),
+            _inadimplente: d.status.inadimplentePeloDashboard(c, diaHoje),
+        }));
+        if (situacao === 'vencidos') linhas = linhas.filter((l) => l.dias_apos_vencimento > 0);
+        if (situacao === 'inadimplentes') linhas = linhas.filter((l) => l._inadimplente);
+        linhas.sort((a, b) => b.dias_apos_vencimento - a.dias_apos_vencimento || String(a.nome).localeCompare(String(b.nome)));
+        linhas = linhas.map(({ _inadimplente: _i, ...resto }) => resto);
         if (situacao === 'bloqueados' || situacao === 'promessa') {
-            linhas = linhas.map(({ dias_atraso: _d, vencimento: _v, ...resto }) => resto);
+            linhas = linhas.map(({ dias_apos_vencimento: _d, ...resto }) => resto);
         }
         const p = pagina(linhas, cursor);
         return {
             fonte: 'lista de cobranca do painel (status do cliente)',
             situacao,
+            ...(situacao === 'vencidos' || situacao === 'inadimplentes'
+                ? { regua: `mesma do alerta do painel: pendente e hoje passou do dia de vencimento${situacao === 'inadimplentes' ? ` + ${d.status.TOLERANCIA_INADIMPLENTE_DIAS} dias` : ''}` }
+                : {}),
             total: linhas.length,
             clientes: p.itens,
             proximo_cursor: p.proximo_cursor,
@@ -361,7 +367,7 @@ function criarFerramentasPainel({ db, agora = () => Date.now(), deps = {} }) {
 
     // ── promessas (GET /api/promessas?status=pendente) ──
     async function promessasPagamento({ quais = 'todas' } = {}, contexto) {
-        const req = reqDe(contexto);
+        const req = await reqDe(contexto);
         if (!(await listaDoPainelLiberada(req))) return { fora_do_acesso: true, aviso: 'As promessas sao da lista do painel, fora do acesso de quem perguntou.' };
         const docs = await lembrar('promessas:pendente', TTL.lista, async () => {
             const snap = await db.collection('promessas').where('status', '==', 'pendente')
@@ -389,18 +395,19 @@ function criarFerramentasPainel({ db, agora = () => Date.now(), deps = {} }) {
     }
 
     // ── atendimento (GET /api/atendimento/ocorrencias e /os) ──
+    // Igual a routes/atendimento.js: lista de POPs conhecidos da porta, `pop`
+    // resolvido pela regra unica (popNome.resolverPop) e pop_id = docId.
     async function popsDoAtendimento(req, pop) {
         const restrito = escopo.filtroDePop(req) !== null;
         const filtroPop = texto(pop);
         if (!restrito && !filtroPop) return { popIds: null };
-        const snap = await db.collection('sgp_pops').limit(200).get();
-        const pops = snap.docs.map((x) => ({ id: String(x.id), docId: x.id, nome: x.data()?.pop ?? x.data()?.nome ?? null }));
-        const saida = { popIds: restrito ? pops.filter((p) => escopo.popPermitido(req, p)).map((p) => p.id) : null };
+        const pops = (await escopo.carregarPopsConhecidos(db, req)) || [];
+        const saida = { popIds: restrito ? pops.filter((p) => escopo.popPermitido(req, p, pops)).map((p) => p.docId) : null };
         if (filtroPop) {
-            const achados = pops.filter((p) => escopo.popPermitido({ acesso: { pops: [filtroPop] } }, p));
-            if (achados.length !== 1) return { erro: 'POP desconhecido' };
-            if (!escopo.popPermitido(req, achados[0])) return { negado: true };
-            saida.pop_id = achados[0].id;
+            const achado = d.popNome.resolverPop(filtroPop, pops);
+            if (!achado) return { erro: 'POP desconhecido' };
+            if (!escopo.popPermitido(req, achado, pops)) return { negado: true };
+            saida.pop_id = achado.docId;
         }
         return saida;
     }
@@ -412,7 +419,7 @@ function criarFerramentasPainel({ db, agora = () => Date.now(), deps = {} }) {
 
     async function ocorrenciasAbertas({ atrasadas = false, pop } = {}, contexto) {
         if (!d.ocorrencias.ligado()) return { desligado: true, aviso: 'O atendimento novo (ocorrencias) esta desligado no servidor (ATENDIMENTO_V2_ENABLED).' };
-        const req = reqDe(contexto);
+        const req = await reqDe(contexto);
         const pp = await popsDoAtendimento(req, pop);
         if (pp.erro) return { erro: pp.erro };
         if (pp.negado) return respostaDoEscopo({ status: 403 });
@@ -443,7 +450,7 @@ function criarFerramentasPainel({ db, agora = () => Date.now(), deps = {} }) {
 
     async function ordensServicoAbertas({ pop } = {}, contexto) {
         if (!d.os.ligado()) return { desligado: true, aviso: 'As ordens de servico estao desligadas no servidor (OS_ENABLED).' };
-        const req = reqDe(contexto);
+        const req = await reqDe(contexto);
         const pp = await popsDoAtendimento(req, pop);
         if (pp.erro) return { erro: pp.erro };
         if (pp.negado) return respostaDoEscopo({ status: 403 });
@@ -472,7 +479,7 @@ function criarFerramentasPainel({ db, agora = () => Date.now(), deps = {} }) {
 
     // ── numeros do painel (GET /api/gestao/metricas) ──
     async function numerosDoPainel(_entrada, contexto) {
-        const req = reqDe(contexto);
+        const req = await reqDe(contexto);
         // metricasPainel ja tem cache pela rodada da copia + dia (1 leitura quando nada mudou).
         const m = d.recortarMetricas(req, await d.metricas.metricasPainel(db, { agora: agora() }));
         const linha = (p) => {

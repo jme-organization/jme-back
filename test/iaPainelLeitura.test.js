@@ -218,18 +218,49 @@ describe('Funcionalidade: Assistente le o painel', () => {
         assert.ok(bruto.length < 6000, `resultado grande demais: ${bruto.length}`);
         // so o que o modelo precisa: nunca CPF nem telefone
         assert.doesNotMatch(bruto, /cpf|telefone|12345678900|81999990000/i);
-        assert.deepStrictEqual(Object.keys(r.clientes[0]).sort(), ['dia_vencimento', 'dias_atraso', 'id', 'nome', 'vencimento']);
-        assert.strictEqual(r.clientes[0].dias_atraso, 10);
+        assert.deepStrictEqual(Object.keys(r.clientes[0]).sort(), ['dia_vencimento', 'dias_apos_vencimento', 'id', 'nome']);
+        assert.strictEqual(r.clientes[0].dias_apos_vencimento, 10);
+        assert.match(r.regua, /alerta do painel/);
         // a proxima pagina vem pelo cursor; a ultima nao tem cursor
         const ultima = await rodar('clientesPorSituacao', { situacao: 'vencidos', cursor: '280' });
         assert.strictEqual(ultima.clientes.length, 20);
         assert.strictEqual(ultima.proximo_cursor, null);
         // inadimplente = mais de 3 dias (regua do alerta do painel)
-        assert.strictEqual((await rodar('clientesPorSituacao', { situacao: 'inadimplentes' })).total, 300);
+        const inad = await rodar('clientesPorSituacao', { situacao: 'inadimplentes' });
+        assert.strictEqual(inad.total, 300);
+        assert.match(inad.regua, /\+ 3 dias/);
     });
 });
 
 describe('ferramentas do painel: detalhes', () => {
+    test('inadimplentes: a MESMA regua do dashboard (statusService.inadimplentePeloDashboard), dita na descricao', async () => {
+        const { inadimplentePeloDashboard } = require('../services/statusService');
+        // dia 13 (BRT): venc 10 = 3 dias depois (vencido, ainda nao inadimplente); dia 14 = inadimplente
+        const db2 = criarFirestoreFalso({ clientes: { a: { nome: 'A', status: 'pendente', dia_vencimento: 10 }, b: { nome: 'B', status: 'pendente', dia_vencimento: '20' } } });
+        const em = (dia) => criarFerramentas({ db: db2, sgp, olt, agora: () => Date.parse(`2026-12-${dia}T15:00:00Z`), painel: { fttx: fttx.stub } });
+        const r13 = JSON.parse(await em(13).executar('clientesPorSituacao', { situacao: 'inadimplentes' }, { acesso: ADMIN }));
+        assert.strictEqual(r13.total, 0);
+        assert.strictEqual(JSON.parse(await em(13).executar('clientesPorSituacao', { situacao: 'vencidos' }, { acesso: ADMIN })).total, 1);
+        const r14 = JSON.parse(await em(14).executar('clientesPorSituacao', { situacao: 'inadimplentes' }, { acesso: ADMIN }));
+        assert.deepStrictEqual(r14.clientes.map((c) => c.nome), ['A']);
+        assert.strictEqual(inadimplentePeloDashboard({ dia_vencimento: 10 }, 13), false);
+        assert.strictEqual(inadimplentePeloDashboard({ dia_vencimento: 10 }, 14), true);
+        const def = FERRAMENTAS.find((f) => f.name === 'clientesPorSituacao');
+        assert.match(def.description, /MAIS DE 3 DIAS/);
+        assert.match(def.description, /alerta de inadimplentes do painel/);
+    });
+
+    test('POP pelo nome curto: a regra unica (popNome) resolve "ouro" e "OURO-PE" igual', async () => {
+        db = criarFirestoreFalso({ ...seed(), sgp_pops: { 1: { id: 1, pop: 'JME-PE' }, 2: { id: 2, pop: 'OURO-PE' } } });
+        ferr = criarFerramentas({ db, sgp, olt, agora: () => AGORA, painel: { fttx: fttx.stub } });
+        const curto = resolverAcesso({ papeis: ['socio_pop'], pops: ['OURO'] });
+        assert.deepStrictEqual((await rodar('onusSemAutorizacao', {}, curto)).onus.map((o) => o.serial), [SERIAL_B]);
+        assert.deepStrictEqual((await rodar('onusSemAutorizacao', { pop: 'ouro' })).onus.map((o) => o.serial), [SERIAL_B]);
+        assert.deepStrictEqual((await rodar('ocorrenciasAbertas', { pop: 'OURO-PE' })).ocorrencias.map((o) => o.protocolo), ['2026-0002']);
+        assert.deepStrictEqual((await rodar('ocorrenciasAbertas', {}, curto)).ocorrencias.map((o) => o.protocolo), ['2026-0002']);
+        assert.strictEqual((await rodar('ocorrenciasAbertas', { pop: 'jme' }, curto)).fora_do_acesso, true);
+    });
+
     test('sem acesso no contexto as ferramentas do painel nao enxergam nada', async () => {
         const r = JSON.parse(await ferr.executar('foraAgora', {}, {}));
         assert.strictEqual(r.fora_do_acesso, true);

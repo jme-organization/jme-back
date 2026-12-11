@@ -1,5 +1,5 @@
 // routes/dashboard.js
-const { getCicloAtual, foraDoCiclo } = require('../services/statusService');
+const { getCicloAtual, foraDoCiclo, inadimplentePeloDashboard } = require('../services/statusService');
 const atendimentoService = require('../services/atendimentoService');
 const cacheLeituras = require('../services/cacheLeituras');
 
@@ -98,9 +98,7 @@ module.exports = function setupDashboardRoutes(app, ctx) {
                 const hoje = agoraBR.getUTCDate();
                 let inadimplentes = 0;
                 inadSnap.docs.forEach(doc => {
-                    const c = doc.data();
-                    const diaVenc = parseInt(c.dia_vencimento) || 10;
-                    if (hoje > diaVenc + 3) inadimplentes++;
+                    if (inadimplentePeloDashboard(doc.data(), hoje)) inadimplentes++;
                 });
 
                 const umDiaAtras = Date.now()-86400000;
