@@ -23,20 +23,14 @@ const M = require('./modelo');
 const { ErroCadastro } = require('./contratos');
 const { exigirChave, registroEditavel, registroDoSgp, clienteRemovido } = require('./operacao');
 const armazenamentoPadrao = require('../armazenamento');
+// Regras do arquivo (bytes magicos, 5 MB) moram no armazenamento: as fotos da OS (E3) usam as mesmas.
+const { lerArquivoBase64, formatoDe, MAX_BYTES } = armazenamentoPadrao;
 
 const SUB = 'anexos';
 const TIPOS_DOCUMENTO = ['rg', 'cpf', 'comprovante_endereco', 'contrato_assinado', 'foto', 'outro'];
-const MAX_BYTES = 5 * 1024 * 1024;
 const URL_SEGUNDOS = 300;
 const ID_DOC = /^d[0-9a-f]{24}$/;
 
-// Assinatura (bytes magicos) -> tipo aceito. Qualquer outra coisa = recusado.
-const FORMATOS = [
-    { ext: 'pdf', mime: 'application/pdf', bate: (b) => b.length >= 5 && b.subarray(0, 5).toString('latin1') === '%PDF-' },
-    { ext: 'png', mime: 'image/png', bate: (b) => b.length >= 8 && b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) },
-    { ext: 'jpg', mime: 'image/jpeg', bate: (b) => b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff },
-];
-const formatoDe = (buf) => FORMATOS.find((f) => f.bate(buf)) || null;
 
 const ehObj = (v) => v && typeof v === 'object' && !Array.isArray(v);
 const texto = (v, max) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : null);
@@ -65,22 +59,9 @@ function normalizarUpload(b, { decodificar = true } = {}) {
         contratoId = String(b.contrato_id).trim();
         if (!M.ID_SEGURO.test(contratoId)) erros.push({ campo: 'contrato_id', mensagem: 'contrato invalido' });
     }
-    let bruto = typeof b.conteudo_base64 === 'string' ? b.conteudo_base64 : '';
-    const prefixo = bruto.match(/^data:[^;,]{0,100};base64,/);
-    if (prefixo) bruto = bruto.slice(prefixo[0].length);
-    bruto = bruto.replace(/\s+/g, '');
-    let buffer = null;
-    let formato = null;
-    if (!bruto) erros.push({ campo: 'conteudo_base64', mensagem: 'arquivo obrigatorio (base64)' });
-    else if (!/^[A-Za-z0-9+/]+={0,2}$/.test(bruto)) erros.push({ campo: 'conteudo_base64', mensagem: 'base64 invalido' });
-    else if (Math.floor((bruto.length * 3) / 4) - (bruto.endsWith('==') ? 2 : bruto.endsWith('=') ? 1 : 0) > MAX_BYTES) {
-        erros.push({ campo: 'conteudo_base64', mensagem: 'arquivo maior que 5 MB', codigo: 'arquivo_grande' });
-    } else if (decodificar) {
-        buffer = Buffer.from(bruto, 'base64');
-        formato = formatoDe(buffer);
-        if (!buffer.length) erros.push({ campo: 'conteudo_base64', mensagem: 'arquivo vazio' });
-        else if (!formato) erros.push({ campo: 'conteudo_base64', mensagem: 'so PDF, JPG ou PNG (conferido pelo conteudo do arquivo)', codigo: 'tipo_arquivo' });
-    }
+    const arq = lerArquivoBase64(b.conteudo_base64, { decodificar });
+    if (arq.erro) erros.push({ campo: 'conteudo_base64', ...arq.erro });
+    const { buffer, formato } = arq;
     const meta = {
         tipo: TIPOS_DOCUMENTO.includes(tipo) ? tipo : null,
         descricao: texto(b.descricao, 200),
@@ -265,4 +246,4 @@ function criarDocumentos({ db, armazenamento = null, agora = () => Date.now() } 
     return { listar, enviar, baixar, remover };
 }
 
-module.exports = { criarDocumentos, normalizarUpload, corpoParaAuditoria, formatoDe, TIPOS_DOCUMENTO, MAX_BYTES, SUB };
+module.exports = { criarDocumentos, normalizarUpload, lerArquivoBase64, corpoParaAuditoria, formatoDe, TIPOS_DOCUMENTO, MAX_BYTES, SUB };
