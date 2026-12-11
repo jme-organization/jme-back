@@ -57,6 +57,27 @@ function montarPedido(acao) {
             },
         };
     }
+    if (acao.tipo === 'gerarOs') {
+        // Mesmo corpo do botao "Gerar OS": `chave` da acao (repetir nunca gera outra OS).
+        return {
+            metodo: 'POST',
+            caminho: `/api/atendimento/ocorrencias/${enc(p.ocorrencia_id)}/os`,
+            corpo: {
+                chave: `ia-${acao.id}`, motivo: p.motivo,
+                ...(p.tecnico_id ? { tecnico_id: p.tecnico_id } : {}),
+                ...(p.data ? { data: p.data, janela: p.janela, ...(p.janela === 'horario' ? { hora: p.hora } : {}) } : {}),
+            },
+        };
+    }
+    if (acao.tipo === 'cobrarAgora') {
+        // Mesmo corpo do botao "Cobrar agora" (offset dele) + o hash do texto mostrado:
+        // se o texto mudou desde o resumo, a rota responde 409 e nada sai.
+        return {
+            metodo: 'POST',
+            caminho: `/api/clientes/${enc(p.cliente_id)}/cobrar-individual`,
+            corpo: { offset: p.offset ?? 0, texto_hash: p.texto_hash },
+        };
+    }
     throw new Error(`tipo de acao desconhecido: ${acao.tipo}`);
 }
 
