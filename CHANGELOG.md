@@ -5,6 +5,12 @@ Todas as mudanças relevantes deste projeto. Formato baseado em
 
 ## [Não lançado]
 
+## [1.23.0] - 2026-12-10
+
+### Adicionado
+
+- `GET /api/atendimento/os/tecnicos`: quem despacha lista os usuários que executam OS e veem o POP (só id, nome e papel), sem precisar de `usuarios.gerenciar` (#17)
+
 ## [1.22.0] - 2026-12-10
 
 ### Adicionado
