@@ -1397,11 +1397,19 @@ segue só consultando, as rotas de confirmar/cancelar respondem 503 `ia_acoes_de
 - **Parâmetros só do que a pessoa disse** (`services/iaWhatsapp/evidencia.js`): o cliente nas mensagens
   dela desta conversa; o mês, a forma e a data **na mensagem atual**. Texto de ferramenta (nome,
   observação, conversa de cliente) é dado: nunca vira proposta. O resumo é montado pelo código.
-- **Pendente** em `ia_acoes_pendentes/<id>`: `tipo`, `parametros`, `resumo`, `hash` (sha256 de tipo +
-  parâmetros, conferido na confirmação), `usuario_id`, `pedida_por { usuario_id, nome, canal, numero }`,
-  `estado` (`pendente` → `confirmada` → `executada` | `falhou`; ou `expirada` | `cancelada`),
+- **Pendente** em `ia_acoes_pendentes/<id>`: `tipo`, `alvo` (`<tipo>:<cliente_id|contrato_id>`), `parametros`, `resumo`,
+  `hash` (HMAC-SHA256 de tipo + parâmetros com o segredo do servidor, conferido na confirmação), `usuario_id`, `pedida_por { usuario_id, nome, canal, numero }`,
+  `estado` (`pendente` → `confirmada` → `executada` | `falhou` | `incerta`; ou `expirada` | `cancelada`),
   `criada_em`, `expira_em` (**5 min**), `confirmada_em/_ms/_via`, `executada_em`/`falhou_em`, `resultado`.
-  **Uma pendente por pessoa:** propor outra cancela a anterior (`motivo: 'substituida'`).
+  **Uma pendente por pessoa:** propor outra cancela a anterior na mesma transação (`motivo: 'substituida'`).
+  **Toda mensagem nova da pessoa** (no painel, qualquer pergunta; no WhatsApp, tudo que não for SIM/NÃO exato)
+  cancela as pendentes dela **antes** do modelo (`motivo: 'nova_mensagem'`).
+- **Cada canal confirma só o que foi pedido nele** (`pedida_por.canal`): senão 409 `outro_canal`.
+- **Sem resposta da execução** (rede/timeout interno): `estado: 'incerta'` (pode ter rodado). Enquanto houver
+  incerta no mesmo `alvo` nos últimos 10 min, a IA recusa propor de novo (`incerta`): conferir no painel.
+- **Data só com "dia N"** que cabe em dois meses da janela: a IA pergunta o mês (`data_ambigua`). "dez" sozinho
+  não é mês; crédito/débito só valem com contexto de pagamento ("pagou no débito", "cartão de crédito").
+  Busca de cliente que enche a página (50) = ambíguo.
 - **Confirmar** marca `confirmada` numa transação **antes** de executar: dois cliques (ou SIM + clique)
   executam uma vez só. A execução é uma chamada HTTP interna a `127.0.0.1` com um JWT de pessoa de
   60 s amarrado à ação (`ia_acao`) e à rota (`ia_rota`), de uso único e recusado se vier de fora do
@@ -1409,31 +1417,35 @@ segue só consultando, as rotas de confirmar/cancelar respondem 503 `ia_acoes_de
   caminho novo de dinheiro: `exigirPermissao`, limite, pedido de permissão, auditoria de intenção e
   resultado (agora com **`origem: 'ia'` e `ia_acao_id`**), baixa no SGP em segundo plano e SSE.
 - **Limite por pessoa:** `IA_ACOES_LIMITE_HORA` (padrão 10) e `IA_ACOES_LIMITE_DIA` (padrão 30) ações
-  confirmadas; passou, a IA recusa propor e a confirmação responde 429 `limite`.
+  confirmadas, contadas dentro da transação de confirmação; passou, a IA recusa propor e a confirmação responde 429 `limite`.
 - **Alerta ao dono** (`alertaService`, evento `ia_acao_executada`) a cada ação executada (ou tentada)
   nos 7 dias seguintes à primeira vez que a flag foi vista ligada (`config/ia_acoes.ligada_ms`).
 - `ia_logs` ganha `acao_id` na pergunta que propôs e um registro `tipo: 'acao'` por confirmação.
-- Índices compostos em `ia_acoes_pendentes`: (`usuario_id`, `confirmada_ms`) e (`usuario_id`, `estado`).
+- Índices compostos em `ia_acoes_pendentes`: (`usuario_id`, `confirmada_ms`), (`usuario_id`, `estado`) e (`alvo`, `estado`).
 
 **Contrato para o painel (cartão de confirmação):**
 
 - `POST /api/ia/chat`, flag ligada → a resposta ganha `acao_pendente`:
   `null` quando a pergunta não propôs nada, ou `{ id: string, resumo: string, expira_em: string ISO }`.
   O painel mostra **o `resumo`** (texto do servidor, não da IA) com os botões Confirmar/Cancelar e
-  esconde o cartão em `expira_em`. Flag desligada → o campo **não existe** (resposta idêntica à de antes).
+  esconde o cartão em `expira_em` **ou quando a pessoa manda outra pergunta** (o servidor já cancelou). Flag desligada → o campo **não existe** (resposta idêntica à de antes).
 - `POST /api/ia/acoes/:id/confirmar` (pode demorar: a baixa de cliente Efí espera a Efí — usar timeout de 45 s, como o botão):
   - 200 `{ ok: true, mensagem, acao: { id, tipo, resumo, estado: 'executada', expira_em, criada_em, resultado } }`;
   - execução recusada pela rota: **o mesmo status do botão** (403 `precisa_permissao` com `permissao`/`limite`,
     403 `sem_permissao`, 400, 404, 409) em `{ ok: false, erro, codigo, acao }` com `acao.estado: 'falhou'`;
     401/5xx/sem resposta da execução viram **502** `execucao_falhou` (nunca 401: não é a sessão do painel);
-  - antes de executar: 404 `nao_encontrada`; 403 `outra_pessoa` (pedida por outro usuário); 409 `expirada`,
+    sem resposta deixa `acao.estado: 'incerta'` (avisar para conferir antes de repetir);
+  - antes de executar: 404 `nao_encontrada`; 403 `outra_pessoa` (pedida por outro usuário); 409 `outro_canal`, `expirada`,
     `ja_confirmada`, `ja_executada`, `ja_cancelada`, `ja_falhou`, `acao_alterada` (hash); 429 `limite`;
     503 `ia_acoes_desligada`.
 - `POST /api/ia/acoes/:id/cancelar`: 200 `{ ok: true, mensagem, acao }`; 403 `outra_pessoa`; 404; 409 `ja_<estado>`.
 
 **WhatsApp:** o número tem que estar no `ADMIN_PHONE` **e** no `telefone` de **um** usuário ativo (a
 permissão é a dele; número admin sem usuário segue só consultando). Depois de propor, a mensagem termina
-com o resumo do código e "Confirma? Responda SIM em até 5 min (ou NAO para cancelar)". `sim`/`confirmo`
-(ou `nao`/`não`/`cancela`/`cancelar`), **exatos** (maiúscula, acento e `.`/`!` no fim não contam) e com
-uma pendente da pessoa, são tratados **antes do modelo**; pendente vencida responde que expirou. Qualquer
-outra frase ("sim, mas muda pra dezembro") vai para o modelo e a pendente segue até expirar.
+com o bloco oficial, que começa pela marca fixa `[JME-CONFIRMACAO]`, o resumo do código e "Confirma? Responda
+SIM em até 5 min (ou NAO para cancelar)". O prompt proíbe o modelo de escrever a marca, e do texto dele
+somem a marca e qualquer linha que comece com "Ação pendente", "Confirma" ou "Responda SIM". `sim`/`confirmo`
+(ou `nao`/`não`/`cancela`/`cancelar`), **exatos** (maiúscula, acento e `.`/`!` no fim não contam), valem só
+para a ação mostrada na mensagem **imediatamente anterior** do bot (`ia_sessoes.acao_mostrada`) e tratados
+**antes do modelo**; pendente vencida responde que expirou. Qualquer outra frase ("sim, mas muda pra
+dezembro", "não, espera") cancela a pendente e vai para o modelo.
