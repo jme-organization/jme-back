@@ -16,7 +16,9 @@
 'use strict';
 
 const MESES = ['janeiro', 'fevereiro', 'marco', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
-const ABREV = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
+// Abreviacoes aceitas. "dez" (= 10) e "mar" (= o mar) sao palavras comuns: nao valem
+// sozinhas — so "dezembro"/"marco" ou o numero com ano (12/2026).
+const ABREV = ['jan', 'fev', null, 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', null];
 const PARADAS = new Set(['de', 'da', 'do', 'das', 'dos', 'e', 'o', 'a']);
 
 // Formas aceitas = as do botao do painel (PainelDatas: pix, boleto, dinheiro, cartao, carne).
@@ -24,7 +26,8 @@ const PARADAS = new Set(['de', 'da', 'do', 'das', 'dos', 'e', 'o', 'a']);
 const FORMAS = Object.freeze({
     pix: ['pix'],
     dinheiro: ['dinheiro', 'especie', 'cash'],
-    'cartão': ['cartao', 'credito', 'debito'],
+    // "credito"/"debito" sozinhos podem ser outra coisa ("tem credito"): so com contexto (ver CARTAO_CONTEXTO).
+    'cartão': ['cartao'],
     boleto: ['boleto'],
     'carnê': ['carne'],
 });
@@ -70,7 +73,7 @@ function mesDito(ref, texto, agoraMs) {
     const r = lerRef(ref);
     if (!r) return false;
     const tks = palavras(texto);
-    if (tks.includes(MESES[r.mes - 1]) || tks.includes(ABREV[r.mes - 1])) return true;
+    if (tks.includes(MESES[r.mes - 1]) || (ABREV[r.mes - 1] && tks.includes(ABREV[r.mes - 1]))) return true;
     const t = norm(texto);
     const aa = String(r.ano).slice(-2);
     if (new RegExp(`(^|[^0-9])0?${r.mes}\\s*[/-]\\s*(${r.ano}|${aa})([^0-9]|$)`).test(t)) return true;
@@ -82,12 +85,17 @@ function mesDito(ref, texto, agoraMs) {
     return false;
 }
 
+// "pagou no debito", "no credito", "em debito", "via credito", "cartao de credito".
+const CARTAO_CONTEXTO = /\b(no|na|em|via|pagou|pago|paga|pagamento|cartao(\s+de)?)\s+(credito|debito)\b/;
+
 /** Forma canonica (a do painel) de um texto livre, ou null. */
 function formaCanonica(v) {
     const tks = palavras(v);
     for (const [canon, sinonimos] of Object.entries(FORMAS)) {
         if (sinonimos.some((s) => tks.includes(s))) return canon;
     }
+    // O argumento do modelo pode vir so "credito"/"debito"; quem confere se a pessoa disse e formaDita.
+    if (tks.includes('credito') || tks.includes('debito')) return 'cartão';
     return null;
 }
 
@@ -96,7 +104,8 @@ function formaDita(forma, texto) {
     const sinonimos = FORMAS[forma];
     if (!sinonimos) return false;
     const tks = palavras(texto);
-    return sinonimos.some((s) => tks.includes(s));
+    if (sinonimos.some((s) => tks.includes(s))) return true;
+    return forma === 'cartão' && CARTAO_CONTEXTO.test(norm(texto).replace(/[^a-z0-9]+/g, ' '));
 }
 
 const isoDia = (ms) => hojeBrt(ms).toISOString().slice(0, 10);
@@ -112,27 +121,36 @@ function lerData(v) {
 }
 
 /**
- * A data `iso` foi dita no texto? "hoje", "amanha", "depois de amanha",
- * "dia 15", "15/12", "15/12/2026", "15 de dezembro".
+ * A data `iso` foi dita no texto? 'ok' | 'ambigua' | 'nao'.
+ * "hoje", "amanha", "depois de amanha", "15/12", "15/12/2026", "15 de dezembro" sao
+ * explicitos. "dia 15" sozinho so vale se, na janela de hoje ate `maxDias`, houver
+ * UM dia 15 (senao 'ambigua': perguntar o mes, nunca escolher).
  */
-function dataDita(iso, texto, agoraMs) {
+function dataDitaDetalhe(iso, texto, agoraMs, maxDias = 30) {
     const data = lerData(iso);
-    if (!data) return false;
+    if (!data) return 'nao';
     const t = norm(texto);
     const hoje = isoDia(agoraMs);
-    if (data === hoje && /\bhoje\b/.test(t)) return true;
-    if (data === somarDias(hoje, 2) && /\bdepois\s+de\s+amanha\b/.test(t)) return true;
-    if (data === somarDias(hoje, 1) && /\bamanha\b/.test(t) && !/\bdepois\s+de\s+amanha\b/.test(t)) return true;
+    if (data === hoje && /\bhoje\b/.test(t)) return 'ok';
+    if (data === somarDias(hoje, 2) && /\bdepois\s+de\s+amanha\b/.test(t)) return 'ok';
+    if (data === somarDias(hoje, 1) && /\bamanha\b/.test(t) && !/\bdepois\s+de\s+amanha\b/.test(t)) return 'ok';
     const dia = +data.slice(8, 10);
     const mes = +data.slice(5, 7);
     const nd = `0?${dia}`;
-    if (new RegExp(`\\bdia\\s+${nd}\\b`).test(t)) return true;
-    if (new RegExp(`(^|[^0-9])${nd}\\s*[/-]\\s*0?${mes}([^0-9]|$)`).test(t)) return true;
-    if (new RegExp(`(^|[^0-9])${nd}\\s+de\\s+(${MESES[mes - 1]}|${ABREV[mes - 1]})\\b`).test(t)) return true;
-    return false;
+    const nomeMes = ABREV[mes - 1] ? `${MESES[mes - 1]}|${ABREV[mes - 1]}` : MESES[mes - 1];
+    if (new RegExp(`(^|[^0-9])${nd}\\s*[/-]\\s*0?${mes}([^0-9]|$)`).test(t)) return 'ok';
+    if (new RegExp(`(^|[^0-9])${nd}\\s+de\\s+(${nomeMes})\\b`).test(t)) return 'ok';
+    if (new RegExp(`\\bdia\\s+${nd}\\b`).test(t)) {
+        let vezes = 0;
+        for (let i = 0; i <= maxDias; i++) if (+somarDias(hoje, i).slice(8, 10) === dia) vezes++;
+        return vezes === 1 ? 'ok' : 'ambigua';
+    }
+    return 'nao';
 }
 
+const dataDita = (iso, texto, agoraMs, maxDias) => dataDitaDetalhe(iso, texto, agoraMs, maxDias) === 'ok';
+
 module.exports = {
-    clienteDito, mesDito, formaDita, formaCanonica, dataDita,
+    clienteDito, mesDito, formaDita, formaCanonica, dataDita, dataDitaDetalhe,
     lerRef, refTexto, lerData, mesCalendario, isoDia, somarDias, palavras, palavrasDoNome, norm, FORMAS,
 };

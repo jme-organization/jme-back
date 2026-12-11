@@ -20,6 +20,7 @@
 const { criarCusto } = require('./custo');
 const { criarFerramentas } = require('./ferramentas');
 const { criarAgente, criarClienteSdk, SYSTEM_PROMPT_PAINEL, MSG_INDISPONIVEL } = require('./agente');
+const { neutralizar } = require('./acoes');
 
 const TTL_MS = 15 * 60 * 1000;
 const MAX_MENSAGENS_HISTORICO = 12;
@@ -177,12 +178,16 @@ function criarIaPainel({ db, alertar, env = process.env, agente = null, custo = 
         // O acesso de quem pergunta vai ate as ferramentas: o escopo de POP e o da rota.
         const hist = historico(usuario.id);
         const comAcoes = Boolean(acoes && acoes.habilitadas());
+        // Pergunta nova = o cartao anterior deixa de valer (confirmar e so pelo botao,
+        // e so para o que acabou de ser mostrado).
+        if (comAcoes && usuario.idReal) await acoes.cancelarPendentesDe(usuario.idReal, 'nova_mensagem');
         const pacote = comAcoes ? acoes.paraAgente({
             pessoa: usuario.idReal ? { id: usuario.idReal, nome: usuario.nome, acesso } : null,
             canal: 'painel', textoAtual: texto, anteriores: hist.filter((m) => m.role === 'user').map((m) => m.content),
         }) : null;
         const r = await obterAgente().responder({ texto, historico: hist, contexto: { acesso }, ...(pacote ? { acoes: pacote.acoes } : {}) });
         const acao = pacote?.turno.acao || null;
+        if (comAcoes) r.texto = neutralizar(r.texto);
         await somarUso(usuario.id, r.usd);
         await auditar({
             canal: 'painel',

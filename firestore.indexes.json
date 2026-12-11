@@ -788,6 +788,20 @@
           "order": "ASCENDING"
         }
       ]
+    },
+    {
+      "collectionGroup": "ia_acoes_pendentes",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "alvo",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "estado",
+          "order": "ASCENDING"
+        }
+      ]
     }
   ],
   "fieldOverrides": [

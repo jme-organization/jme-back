@@ -49,6 +49,20 @@ function criarSessoes({ db, agora = () => Date.now() }) {
         await ref(numero).delete();
     }
 
+    /**
+     * Acao mostrada na ULTIMA mensagem do bot (issue #20): o SIM so confirma ela.
+     * Toda resposta do bot regrava (id ou null). Fica no Firestore com a sessao.
+     */
+    async function mostrarAcao(numero, acaoId) {
+        await ref(numero).set({ acao_mostrada: acaoId || null }, { merge: true });
+    }
+
+    async function acaoMostrada(numero) {
+        const snap = await ref(numero).get();
+        const v = snap.exists ? snap.data()?.acao_mostrada : null;
+        return typeof v === 'string' && v ? v : null;
+    }
+
     function historico(numero) {
         return [...(historicos.get(chave(numero)) || [])];
     }
@@ -62,7 +76,7 @@ function criarSessoes({ db, agora = () => Date.now() }) {
         historicos.set(k, lista);
     }
 
-    return { abrir, ativa, renovar, fechar, historico, guardarTurno };
+    return { abrir, ativa, renovar, fechar, historico, guardarTurno, mostrarAcao, acaoMostrada };
 }
 
 module.exports = { criarSessoes, TTL_MS, COLECAO };

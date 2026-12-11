@@ -15,6 +15,9 @@
 //   tem que bater com o `telefone` de um usuario ativo; a permissao e a dele.
 //   "SIM"/"confirmo" (ou "nao"/"cancela") EXATO, com pendente dele, e tratado
 //   AQUI, antes do modelo: o modelo nunca decide que houve confirmacao.
+//   O SIM so vale para a acao mostrada na mensagem IMEDIATAMENTE anterior do bot
+//   (`acao_mostrada` na sessao) e pedida pelo WhatsApp; qualquer outra mensagem
+//   da pessoa cancela as pendentes dela antes de ir ao modelo.
 // =====================================================
 'use strict';
 
@@ -25,6 +28,7 @@ const { criarFerramentas } = require('./ferramentas');
 const { criarAgente, criarClienteSdk } = require('./agente');
 const { resolverAcesso } = require('../../config/papeis');
 const { norm } = require('./evidencia');
+const { neutralizar, MARCA } = require('./acoes');
 
 // So numero do ADMIN_PHONE chega no agente: acesso total, como o administrador
 // no painel (todos os POPs, valores). Escopo das ferramentas do painel.
@@ -110,9 +114,16 @@ function criarIaWhatsapp({ db, enviar, alertar, env = process.env, agente = null
 
         if (comAcoes && pessoa) {
             const curta = respostaCurta(texto);
-            if (SIM.has(curta) || NAO.has(curta)) {
-                const pend = await acoes.pendenteDe(pessoa.id);
-                if (pend) return confirmarOuCancelar(msg, texto, pessoa, pend, SIM.has(curta));
+            if (SIM.has(curta)) {
+                const mostrada = await sess.acaoMostrada(msg.numero);
+                if (mostrada) return confirmarOuCancelar(msg, texto, pessoa, mostrada, true);
+            } else if (NAO.has(curta)) {
+                const mostrada = await sess.acaoMostrada(msg.numero);
+                if (mostrada) return confirmarOuCancelar(msg, texto, pessoa, mostrada, false);
+                await acoes.cancelarPendentesDe(pessoa.id, 'nao');
+            } else {
+                // Mudou de assunto (ou "nao, espera"): nada pendente sobrevive a outra mensagem.
+                await acoes.cancelarPendentesDe(pessoa.id, 'nova_mensagem');
             }
         }
 
@@ -123,10 +134,13 @@ function criarIaWhatsapp({ db, enviar, alertar, env = process.env, agente = null
         }) : null;
         const r = await obterAgente().responder({ texto, historico, contexto: { acesso: ACESSO_ADMIN }, ...(pacote ? { acoes: pacote.acoes } : {}) });
         const acao = pacote?.turno.acao || null;
-        // O resumo que a pessoa confirma e o do CODIGO, nunca o texto do modelo.
-        const sufixo = acao ? `\n\nAcao pendente: ${acao.resumo}\nConfirma? Responda SIM em ate 5 min (ou NAO para cancelar).` : '';
-        const final = `${String(r.texto).slice(0, LIMITE_RESPOSTA - sufixo.length)}${sufixo}`;
+        // O resumo que a pessoa confirma e o do CODIGO, com a marca fixa; do texto do
+        // modelo some qualquer imitacao do bloco (e a marca, se ele a escrever).
+        const sufixo = acao ? `\n\n${MARCA}\nAcao pendente: ${acao.resumo}\nConfirma? Responda SIM em ate 5 min (ou NAO para cancelar).` : '';
+        const textoModelo = comAcoes ? neutralizar(r.texto) : String(r.texto);
+        const final = `${textoModelo.slice(0, LIMITE_RESPOSTA - sufixo.length)}${sufixo}`;
         sess.guardarTurno(msg.numero, texto, final);
+        if (comAcoes) await sess.mostrarAcao(msg.numero, acao ? acao.id : null);
         await responder(msg.jid, final);
         await auditar({
             ...(acao ? { acao_id: acao.id } : {}),
@@ -144,7 +158,10 @@ function criarIaWhatsapp({ db, enviar, alertar, env = process.env, agente = null
     }
 
     /** SIM/NAO com pendente da pessoa: codigo puro, sem modelo. */
-    async function confirmarOuCancelar(msg, texto, pessoa, pend, sim) {
+    async function confirmarOuCancelar(msg, texto, pessoa, acaoId, sim) {
+        // A acao mostrada vale UMA resposta: SIM ou NAO, ela sai da sessao.
+        await sess.mostrarAcao(msg.numero, null);
+        const pend = { id: acaoId };
         let resposta;
         try {
             const r = sim

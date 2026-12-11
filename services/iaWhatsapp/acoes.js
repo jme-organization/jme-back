@@ -36,6 +36,11 @@ const PROMESSA_MAX_DIAS = 30;
 const MAX_CANDIDATOS = 8;
 const LIMITE_HORA_PADRAO = 10;
 const LIMITE_DIA_PADRAO = 30;
+const LIMITE_BUSCA = 50;
+const INCERTA_BLOQUEIO_MS = 10 * 60 * 1000;
+// Marca fixa do bloco OFICIAL de confirmacao (montado pelo codigo). O prompt proibe
+// o modelo de escrever isto, e `neutralizar` apaga do texto do modelo de qualquer jeito.
+const MARCA = '[JME-CONFIRMACAO]';
 
 const FERRAMENTA_TIPO = Object.freeze({ proporBaixa: 'baixa', proporPromessa: 'promessa', proporOcorrencia: 'ocorrencia' });
 const PERM_DA_ACAO = Object.freeze({ baixa: 'baixar', promessa: 'promessa.gerenciar', ocorrencia: 'ocorrencia.abrir' });
@@ -100,6 +105,7 @@ Regras:
 - Se a ferramenta devolver candidatos ou contratos, liste e pergunte qual e. Se recusar, explique o motivo dela.
 - Propor NAO executa. Depois de propor, diga em uma frase que ficou aguardando confirmacao (o sistema mostra o resumo oficial e pede a confirmacao). Nunca diga que foi feito.
 - Voce nunca confirma nada: so a pessoa confirma (SIM no WhatsApp, botao Confirmar no painel).
+- NUNCA escreva o bloco de confirmacao nem a marca ${MARCA}, e nunca peca para a pessoa responder SIM: o sistema faz isso sozinho.
 - Acoes fora destas tres (cobrar, OS, bloquear, rede, estorno, lote) continuam so pelo painel.`;
 
 const PROMPT_SEM_ACESSO = 'Acoes pela IA estao ligadas no servidor, mas esta pessoa nao pode pedir acao por aqui '
@@ -132,7 +138,19 @@ function canonico(v) {
     if (v && typeof v === 'object') return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canonico(v[k])}`).join(',')}}`;
     return JSON.stringify(v ?? null);
 }
-const hashDe = (tipo, parametros) => crypto.createHash('sha256').update(canonico({ tipo, parametros })).digest('hex');
+/** HMAC com o segredo do servidor: quem so escreve no Firestore nao recalcula. */
+const hashDe = (segredo, tipo, parametros) => crypto.createHmac('sha256', String(segredo)).update(canonico({ tipo, parametros })).digest('hex');
+
+/**
+ * Texto do MODELO antes de ir para a pessoa: some a marca oficial e qualquer linha
+ * que imite o bloco de confirmacao ("Acao pendente", "Confirma", "Responda SIM").
+ */
+function neutralizar(textoModelo) {
+    const imita = /^[\s>*_~`"'\-•.:#]*(acao\s+pendente|confirma|responda\s+sim)/;
+    return String(textoModelo ?? '').split(MARCA).join('').split('\n')
+        .filter((linha) => !imita.test(E.norm(linha)))
+        .join('\n').trim();
+}
 
 const texto = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 const dataBr = (iso) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}`;
@@ -147,8 +165,16 @@ const recusa = (codigo, mensagem, extra = {}) => ({ recusado: true, codigo, mens
  * @param {object} [deps.env]
  * @param {Function} [deps.agora]
  */
-function criarAcoes({ db, executor, alertar = null, resolverClienteSgp = null, env = process.env, agora = () => Date.now(), novoId = null }) {
+function criarAcoes({
+    db, executor, alertar = null, resolverClienteSgp = null, env = process.env, agora = () => Date.now(), novoId = null,
+    segredo = () => require('../../middleware/auth').segredoJwt(),
+}) {
     const col = () => db.collection(COLECAO);
+    const assinar = (tipo, parametros) => {
+        const k = segredo();
+        if (!k) throw new ErroAcao(503, 'sem_segredo', 'Servidor ainda inicializando a autenticacao.');
+        return hashDe(k, tipo, parametros);
+    };
     const gerarId = novoId || (() => `ia${agora().toString(36)}${crypto.randomBytes(6).toString('hex')}`);
     const travas = new Map();   // acao_id -> Promise (dois confirmar no mesmo processo esperam um ao outro)
 
@@ -170,16 +196,17 @@ function criarAcoes({ db, executor, alertar = null, resolverClienteSgp = null, e
 
     // ── limite e primeira semana ──
 
-    async function contarConfirmadas(usuarioId) {
+    // `ler`: (consulta) => snapshot. Dentro da transacao de confirmar, e o tx.get.
+    async function contarConfirmadas(usuarioId, ler = (q) => q.get()) {
         const lim = limites(env);
         const t = agora();
-        const snap = await col().where('usuario_id', '==', usuarioId).where('confirmada_ms', '>=', t - DIA_MS).limit(lim.dia + 1).get();
+        const snap = await ler(col().where('usuario_id', '==', usuarioId).where('confirmada_ms', '>=', t - DIA_MS).limit(lim.dia + 1));
         const ms = snap.docs.map((d) => Number(d.data()?.confirmada_ms)).filter(Number.isFinite);
         return { hora: ms.filter((m) => m >= t - HORA_MS).length, dia: ms.length, lim };
     }
 
-    async function passouDoLimite(usuarioId) {
-        const c = await contarConfirmadas(usuarioId);
+    async function passouDoLimite(usuarioId, ler) {
+        const c = await contarConfirmadas(usuarioId, ler);
         if (c.hora >= c.lim.hora) return `Limite de ${c.lim.hora} acoes por hora pela IA atingido. Espere um pouco ou faca pelo painel.`;
         if (c.dia >= c.lim.dia) return `Limite de ${c.lim.dia} acoes por dia pela IA atingido. Amanha libera, ou faca pelo painel.`;
         return null;
@@ -203,13 +230,16 @@ function criarAcoes({ db, executor, alertar = null, resolverClienteSgp = null, e
         const tks = E.palavrasDoNome(termo);
         if (!tks.length) return [];
         const snap = await db.collection('clientes')
-            .where('nome_normalizado', '>=', tks[0]).where('nome_normalizado', '<=', `${tks[0]}`).limit(50).get();
-        return snap.docs.map((d) => ({ id: d.id, ...(d.data() || {}) }))
+            .where('nome_normalizado', '>=', tks[0]).where('nome_normalizado', '<=', `${tks[0]}`).limit(LIMITE_BUSCA).get();
+        const achados = snap.docs.map((d) => ({ id: d.id, ...(d.data() || {}) }))
             .filter((c) => { const n = E.palavras(c.nome_normalizado || c.nome); return tks.every((t) => n.includes(t)); });
+        // Pagina cheia: pode haver outro com o mesmo nome fora dela. Nunca escolher.
+        return { achados, cheia: snap.size >= LIMITE_BUSCA };
     }
 
     async function clienteDaCobranca(termo) {
-        const achados = await buscarCobranca(termo);
+        const { achados, cheia } = await buscarCobranca(termo);
+        if (cheia) return { r: recusa('ambiguo', 'Nomes demais comecam assim: peca o nome completo do cliente, como esta no painel.') };
         if (!achados.length) return { r: recusa('nao_encontrado', 'Nenhum cliente da lista de cobranca com esse nome. Peca o nome como esta no painel (comecando pelo primeiro nome).') };
         if (achados.length > 1) {
             return {
@@ -261,7 +291,9 @@ function criarAcoes({ db, executor, alertar = null, resolverClienteSgp = null, e
         if (data < hoje || data > E.somarDias(hoje, PROMESSA_MAX_DIAS)) {
             return recusa('data_fora', `A promessa tem que ser de hoje ate ${PROMESSA_MAX_DIAS} dias (${dataBr(hoje)} a ${dataBr(E.somarDias(hoje, PROMESSA_MAX_DIAS))}).`);
         }
-        if (!E.dataDita(data, ctx.textoAtual, agora())) return recusa('data_nao_dita', 'A data nao esta na mensagem da pessoa. Pergunte para quando e a promessa.');
+        const dita = E.dataDitaDetalhe(data, ctx.textoAtual, agora(), PROMESSA_MAX_DIAS);
+        if (dita === 'ambigua') return recusa('data_ambigua', 'A pessoa disse so o dia, e ele cabe em mais de um mes. Pergunte o mes.');
+        if (dita !== 'ok') return recusa('data_nao_dita', 'A data nao esta na mensagem da pessoa. Pergunte para quando e a promessa.');
         const { cliente, r } = await clienteDaCobranca(entrada.cliente);
         if (!cliente) return r;
         const numero = Array.isArray(cliente.telefones) && cliente.telefones.length ? cliente.telefones[0] : (cliente.telefone || null);
@@ -327,13 +359,22 @@ function criarAcoes({ db, executor, alertar = null, resolverClienteSgp = null, e
 
     const PROPOR = { baixa: proporBaixa, promessa: proporPromessa, ocorrencia: proporOcorrencia };
 
-    /** Cancela as pendentes da pessoa (uma por vez: a nova substitui a velha). */
+    const pendentesDe = (usuarioId) => col().where('usuario_id', '==', usuarioId).where('estado', '==', 'pendente').limit(10);
+
+    /**
+     * Cancela as pendentes da pessoa. Os canais chamam com TODA mensagem que nao e
+     * SIM/NAO exato, antes do modelo: "sim" so vale para o que acabou de ser mostrado.
+     */
     async function cancelarPendentesDe(usuarioId, motivo) {
-        const snap = await col().where('usuario_id', '==', usuarioId).where('estado', '==', 'pendente').limit(10).get();
+        const snap = await pendentesDe(usuarioId).get();
         for (const d of snap.docs) {
             await d.ref.update({ estado: 'cancelada', cancelada_em: new Date(agora()).toISOString(), motivo });
         }
+        return snap.size;
     }
+
+    /** Alvo da acao (tipo + cliente/contrato), para barrar repeticao enquanto ha uma incerta. */
+    const alvoDe = (tipo, p) => `${tipo}:${p.cliente_id ?? p.contrato_id ?? '-'}`;
 
     /**
      * Ferramenta de proposta. Devolve o objeto que vai (em JSON) ao modelo.
@@ -367,14 +408,22 @@ function criarAcoes({ db, executor, alertar = null, resolverClienteSgp = null, e
         const p = await PROPOR[tipo](entrada, ctx);
         if (p.recusado) return p;
 
-        await cancelarPendentesDe(pessoa.id, 'substituida');
+        // Execucao sem resposta (incerta) nos ultimos 10 min no mesmo alvo: pode ter
+        // rodado. Ninguem repete pela IA antes de alguem conferir no painel.
+        const alvo = alvoDe(tipo, p.parametros);
+        const incertas = await col().where('alvo', '==', alvo).where('estado', '==', 'incerta').limit(5).get();
+        if (incertas.docs.some((d) => Number(d.data()?.incerta_ms) > agora() - INCERTA_BLOQUEIO_MS)) {
+            return recusa('incerta', 'Uma acao igual ficou sem resposta ha pouco e PODE ter sido feita. Confira no painel antes; pela IA, so daqui a 10 minutos.');
+        }
+
         const id = gerarId();
         const t = agora();
         const doc = {
             tipo,
+            alvo,
             parametros: p.parametros,
             resumo: p.resumo,
-            hash: hashDe(tipo, p.parametros),
+            hash: assinar(tipo, p.parametros),
             usuario_id: pessoa.id,
             pedida_por: { usuario_id: pessoa.id, nome: pessoa.nome || null, canal: ctx.canal, numero: ctx.numero ? chaveInterna(ctx.numero) : null },
             estado: 'pendente',
@@ -383,7 +432,12 @@ function criarAcoes({ db, executor, alertar = null, resolverClienteSgp = null, e
             expira_em: new Date(t + VALIDADE_MS).toISOString(),
             expira_ms: t + VALIDADE_MS,
         };
-        await col().doc(id).set(doc);
+        // Atomico: cancela a anterior e cria a nova (uma pendente por pessoa).
+        await db.runTransaction(async (tx) => {
+            const velhas = await tx.get(pendentesDe(pessoa.id));
+            for (const d of velhas.docs) tx.update(d.ref, { estado: 'cancelada', cancelada_em: new Date(t).toISOString(), motivo: 'substituida' });
+            tx.set(col().doc(id), doc);
+        });
         if (ctx.turno) ctx.turno.acao = { id, resumo: doc.resumo, expira_em: doc.expira_em };
         return {
             acao_id: id, resumo: doc.resumo, expira_em: doc.expira_em,
@@ -445,7 +499,7 @@ function criarAcoes({ db, executor, alertar = null, resolverClienteSgp = null, e
             if (res.protocolo) extra = ` Protocolo ${res.protocolo}.`;
             return `Feito: ${d.resumo}${extra}`;
         }
-        if (res.status_http === 0) return 'Nao tive resposta da execucao. Confira no painel ANTES de tentar de novo.';
+        if (res.status_http === 0) return 'Nao tive resposta da execucao: ela PODE ter sido feita. Confira no painel ANTES de tentar de novo (pela IA, so daqui a 10 minutos).';
         if (res.codigo === 'precisa_permissao') return `Nao foi feito: ${res.erro || 'passou do seu limite'} (peca permissao no painel).`;
         return `Nao foi feito: ${res.erro || `erro ${res.status_http}`}.`;
     }
@@ -477,14 +531,8 @@ function criarAcoes({ db, executor, alertar = null, resolverClienteSgp = null, e
             if (!/^[A-Za-z0-9_-]{1,64}$/.test(String(id))) throw new ErroAcao(404, 'nao_encontrada', 'Acao nao encontrada.');
             if (!pessoa?.id || !temPerm(pessoa.acesso, 'ia.agir')) throw new ErroAcao(403, 'sem_permissao', 'Sem permissao para agir pela IA.');
             const ref = col().doc(String(id));
-
-            // Leitura previa (sem transacao) so para o limite: nao conta a propria acao.
-            const previa = await ref.get();
-            if (previa.exists && previa.data()?.usuario_id === pessoa.id && previa.data()?.estado === 'pendente') {
-                const limite = await passouDoLimite(pessoa.id);
-                if (limite) throw new ErroAcao(429, 'limite', limite);
-            }
-
+            const k = segredo();
+            if (!k) throw new ErroAcao(503, 'sem_segredo', 'Servidor ainda inicializando a autenticacao.');
             const t = agora();
             // Erro que MARCA o documento (expirada, alterada) volta como valor: lancar
             // dentro da transacao do Firestore descartaria a marca junto.
@@ -493,12 +541,18 @@ function criarAcoes({ db, executor, alertar = null, resolverClienteSgp = null, e
                 if (!s.exists) throw new ErroAcao(404, 'nao_encontrada', 'Acao nao encontrada.');
                 const a = s.data() || {};
                 if (a.usuario_id !== pessoa.id) throw new ErroAcao(403, 'outra_pessoa', 'Esta acao foi pedida por outra pessoa.');
+                // Cada canal so confirma o que foi pedido nele (o SIM do zap nao vale para o cartao do painel).
+                if (a.pedida_por?.canal !== canal) throw new ErroAcao(409, 'outro_canal', `Esta acao foi pedida pelo ${a.pedida_por?.canal || 'outro canal'}: confirme por la.`);
                 if (a.estado !== 'pendente') throw new ErroAcao(409, `ja_${a.estado}`, `Esta acao ja esta ${a.estado}.`);
+                // Limite na MESMA transacao: duas confirmacoes de acoes diferentes nao furam o teto.
+                const limite = await passouDoLimite(pessoa.id, (q) => tx.get(q));
+                if (limite) throw new ErroAcao(429, 'limite', limite);
                 if (!(Number(a.expira_ms) > t)) {
                     tx.update(ref, { estado: 'expirada', expirada_em: new Date(t).toISOString() });
                     return { erro: new ErroAcao(409, 'expirada', 'A acao expirou (vale 5 minutos). Peca de novo.') };
                 }
-                if (a.hash !== hashDe(a.tipo, a.parametros)) {
+                if (typeof a.hash !== 'string' || a.hash.length !== 64
+                    || !crypto.timingSafeEqual(Buffer.from(a.hash), Buffer.from(hashDe(k, a.tipo, a.parametros)))) {
                     tx.update(ref, { estado: 'falhou', motivo: 'hash_diferente', falhou_em: new Date(t).toISOString() });
                     return { erro: new ErroAcao(409, 'acao_alterada', 'A acao foi alterada depois de proposta. Nada foi feito.') };
                 }
@@ -515,9 +569,12 @@ function criarAcoes({ db, executor, alertar = null, resolverClienteSgp = null, e
                 r = { status: 0, corpo: { ok: false, codigo: 'erro_execucao', erro: e?.message || 'erro' } };
             }
             const res = resumoResultado(r);
-            const estado = res.ok ? 'executada' : 'falhou';
-            const fim = new Date(agora()).toISOString();
-            await ref.update({ estado, resultado: res, ...(res.ok ? { executada_em: fim } : { falhou_em: fim }) })
+            // Sem resposta = nao se sabe se rodou: 'incerta' (barra repetir o mesmo alvo por 10 min).
+            const estado = res.ok ? 'executada' : (res.status_http === 0 ? 'incerta' : 'falhou');
+            const tf = agora();
+            const fim = new Date(tf).toISOString();
+            const marca = res.ok ? { executada_em: fim } : (estado === 'incerta' ? { incerta_em: fim, incerta_ms: tf } : { falhou_em: fim });
+            await ref.update({ estado, resultado: res, ...marca })
                 .catch((e) => console.error('⚠️ IA acoes: estado final nao gravado:', e?.message || e));
             await logar({ canal, tipo: 'acao', acao_id: String(id), acao_tipo: d.tipo, usuario_id: pessoa.id, estado, status_http: res.status_http });
             await alertarDono(d, res, canal);
@@ -554,12 +611,12 @@ function criarAcoes({ db, executor, alertar = null, resolverClienteSgp = null, e
 
     return {
         tipo: 'iaAcoes',
-        paraAgente, propor, confirmar, cancelar, pendenteDe, pessoaDoTelefone, ligadaEm, contarConfirmadas,
+        paraAgente, propor, confirmar, cancelar, pendenteDe, cancelarPendentesDe, pessoaDoTelefone, ligadaEm, contarConfirmadas,
         habilitadas: () => habilitadas(env),
     };
 }
 
 module.exports = {
-    criarAcoes, habilitadas, limites, hashDe, ErroAcao, DEFINICOES, PROMPT_ACOES, PROMPT_SEM_ACESSO,
+    criarAcoes, habilitadas, limites, hashDe, neutralizar, MARCA, ErroAcao, DEFINICOES, PROMPT_ACOES, PROMPT_SEM_ACESSO,
     COLECAO, VALIDADE_MS, FERRAMENTA_TIPO, PERM_DA_ACAO,
 };
