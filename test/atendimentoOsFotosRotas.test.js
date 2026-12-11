@@ -33,7 +33,7 @@ const CFG = require('../services/atendimento/config');
 const OS = require('../services/atendimento/os');
 const armazenamento = require('../services/armazenamento');
 
-const JPG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(100, 3)]);
+const JPG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(100, 3), Buffer.from([0xff, 0xd9])]);
 const PDF = Buffer.from('%PDF-1.7 teste');
 const arm = {
     disponivel: true, objetos: new Map(),
@@ -204,5 +204,25 @@ describe('cenarios da issue #26 pela rota', () => {
         const idOuro = await emExecucao(campoOuro, 'o2', 'reparo');
         const ok = await chamar('post', `/api/atendimento/os/${idOuro}/fotos`, campoOuro, { chave: chave(), item_id: 'foto_potencia', conteudo_base64: JPG.toString('base64') });
         assert.strictEqual(ok.status, 201, JSON.stringify(ok.body));
+    });
+});
+
+describe('revisao do PR da E3 (rotas)', () => {
+    test('item 8: GET fotos tambem para quem despacha; item 5: remover so com os.despachar, auditado', async () => {
+        const id = await emExecucao(campo);
+        const f = await chamar('post', `/api/atendimento/os/${id}/fotos`, campo, { chave: chave(), conteudo_base64: JPG.toString('base64') });
+        assert.strictEqual(f.status, 201);
+        assert.strictEqual((await chamar('get', `/api/atendimento/os/${id}/fotos`, atendente)).status, 200);
+        const base = `/api/atendimento/os/${id}/fotos/${f.body.foto.id}/remover`;
+        assert.strictEqual((await chamar('post', base, campo, { motivo: 'errada' })).status, 403);
+        assert.strictEqual((await chamar('post', base, ouro, { motivo: 'errada' })).status, 404, 'POP de fora');
+        const r = await chamar('post', base, atendente, { motivo: 'foto errada' });
+        assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+        assert.strictEqual(r.body.os.fotos_total, 0);
+        await esperar();
+        const reg = db._docs('auditoria').map(([, d]) => d).find((d) => d.rota === '/api/atendimento/os/:id/fotos/:foto/remover' && d.resultado === 'ok');
+        assert.ok(reg);
+        assert.deepStrictEqual(reg.corpo, { motivo: 'foto errada' });
+        assert.strictEqual(reg.alvo.foto, f.body.foto.id);
     });
 });

@@ -575,7 +575,12 @@ const TABELA = [
     // A foto nunca vai inteira para a auditoria: so o metadado (corpoOs('foto')).
     ['POST', ['/api/atendimento/os/:id/checklist'], 'os.executar', { ...ATD_OS, validar: corpoDeAtendimento({ versao: true }), corpoAuditoria: corpoOs('checklist') }],
     ['POST', ['/api/atendimento/os/:id/fotos'], 'os.executar', { ...ATD_OS, validar: corpoDeFotoOs, corpoAuditoria: corpoOs('foto') }],
-    ['GET', ['/api/atendimento/os/:id/fotos'], ['os.ver', 'os.executar'], { popRede: 'atd_os' }],
+    ['GET', ['/api/atendimento/os/:id/fotos'], ['os.ver', 'os.executar', 'os.despachar'], { popRede: 'atd_os' }],
+    // Remover foto (errada): so quem despacha; soft delete, com o metadado antes/depois.
+    ['POST', ['/api/atendimento/os/:id/fotos/:foto/remover'], 'os.despachar', {
+        ...ATD_OS, validar: corpoDeAtendimento(), corpoAuditoria: corpoOs('foto_remover'),
+        capturar: (p) => (p.foto ? [['atd_os', p.id, 'anexos', p.foto]] : []),
+    }],
     ['POST', ['/api/atendimento/os/:id/comentarios'], ['os.executar', 'os.despachar'], { ...ATD_OS, validar: corpoDeAtendimento({ chave: true }), corpoAuditoria: corpoOs('comentario') }],
     // Aviso manual ao cliente (routes/atendimentoAviso.js): previa do texto e envio.
     ['GET', ['/api/atendimento/os/:id/aviso'], ['os.despachar', 'os.executar'], { popRede: 'atd_os' }],

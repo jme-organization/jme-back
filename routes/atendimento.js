@@ -254,9 +254,17 @@ module.exports = function setupAtendimentoRoutes(app, ctx) {
     });
     app.get('/api/atendimento/os/:id/fotos', async (req, res) => {
         try {
-            const exigirMembro = !escopo.temPermissao(req.acesso, 'os.ver');
+            // Quem ve (os.ver) ou despacha (os.despachar) ve qualquer OS do POP; quem so executa, so as dele.
+            const exigirMembro = !escopo.temPermissao(req.acesso, 'os.ver') && !despacha(req);
             res.json(await os().fotos(req.params.id, { ator: req.ator, exigirMembro }));
         } catch (e) { tratar(res, e, 'os-fotos'); }
+    });
+    app.post('/api/atendimento/os/:id/fotos/:foto/remover', async (req, res) => {
+        try {
+            const r = await os().removerFoto(req.params.id, req.params.foto, req.body || {}, req.ator);
+            req.alvoAuditoria = { ...alvoOs(r.os), foto: r.foto?.id ?? null };
+            res.json(r);
+        } catch (e) { tratar(res, e, 'os-foto-remover'); }
     });
 
     app.post('/api/atendimento/os/:id/comentarios', async (req, res) => {

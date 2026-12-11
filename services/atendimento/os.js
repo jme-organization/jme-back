@@ -49,6 +49,12 @@ const SUB_ANEXOS = 'anexos';
 const MAX_FOTOS = 10;
 const FOTO_URL_SEGUNDOS = 300;
 const FORMATOS_FOTO = ['jpg', 'png'];
+// Fotos ja gravadas (ativas + removidas) por OS: teto do que a lista le (Spark).
+const MAX_FOTOS_ENVIADAS = MAX_FOTOS * 3;
+// Falha real do armazenamento (bucket existe, mas caiu) vale como "fora do ar"
+// para o concluir por este tempo (revisao do PR da E3, item 1).
+const FALHA_ARMAZENAMENTO_MS = 10 * 60 * 1000;
+let ultimaFalhaArmazenamento = 0;   // ms; memoria do processo
 // Checklist e fotos so com a OS em execucao (depois do check-in).
 const EM_EXECUCAO = 'em_execucao';
 const MAX_RESPOSTAS = 50;
@@ -248,7 +254,7 @@ function faltandoNoChecklist(itens, respostas, fotosPorItem, { semFoto = false }
  * a resposta. Item de foto NAO se responde aqui (a foto vai em /fotos).
  * Devolve o objeto normalizado (valor ou null).
  */
-function validarRespostas(itens, respostas) {
+function validarRespostas(itens, respostas, { estrito = true, ignorados = null } = {}) {
     if (!respostas || typeof respostas !== 'object' || Array.isArray(respostas)) throw erro(400, 'checklist_invalido', 'checklist: objeto { item_id: valor }');
     const chaves = Object.keys(respostas);
     if (chaves.length > MAX_RESPOSTAS) throw erro(400, 'checklist_invalido', `checklist: ate ${MAX_RESPOSTAS} itens`);
@@ -256,6 +262,9 @@ function validarRespostas(itens, respostas) {
     const saida = {};
     for (const id of chaves) {
         const it = porId.get(id);
+        // Fora do /checklist (concluir com o rascunho do aparelho): item que nao
+        // existe mais, desativado ou de foto e IGNORADO e devolvido em `ignorados`.
+        if (!estrito && (!it || it.tipo === 'foto')) { ignorados?.push(String(id).slice(0, 40)); continue; }
         if (!it) throw erro(400, 'checklist_invalido', `Item "${String(id).slice(0, 40)}" nao e do checklist desta OS`, { item: String(id).slice(0, 40) });
         if (it.tipo === 'foto') throw erro(400, 'checklist_invalido', `"${it.nome}" e foto: envie pela rota de fotos`, { item: id });
         const v = respostas[id];
@@ -319,6 +328,8 @@ function corpoParaAuditoria(acao, b = {}) {
             checklist: b.checklist && typeof b.checklist === 'object' && !Array.isArray(b.checklist) ? Object.keys(b.checklist).slice(0, MAX_RESPOSTAS).map((k) => k.slice(0, 40)) : undefined,
             justificativa_sem_foto: s(b.justificativa_sem_foto, 200),
         };
+    } else if (acao === 'foto_remover') {
+        campos = { motivo: s(b.motivo, 200) };
     } else if (acao === 'checklist') {
         const r = b.respostas;
         campos = { itens: r && typeof r === 'object' && !Array.isArray(r) ? Object.keys(r).slice(0, MAX_RESPOSTAS).map((k) => k.slice(0, 40)) : undefined };
@@ -532,7 +543,7 @@ function criarOs({ db, sse = null, agora = () => Date.now(), popPorId = null, ar
                 agenda, agenda_data: agenda?.data ?? null,
                 status, em_aberto: true,
                 checkin: null, checkout: null, servico_prestado: null, recebido_por: null, pendencia: null,
-                checklist: {}, fotos_total: 0, fotos_por_item: {}, fotos_dispensadas: null,
+                checklist: {}, fotos_total: 0, fotos_enviadas: 0, fotos_por_item: {}, fotos_dispensadas: null, fotos_falha: null,
                 diagnostico: null, motivo_cancelamento: null, legado: null,
                 criada_por: quem(ator), criada_em: criada, atualizada_em: criada, concluida_em: null,
                 versao: 1, corpo_hash: corpoHash,
@@ -685,18 +696,25 @@ function criarOs({ db, sse = null, agora = () => Date.now(), popPorId = null, ar
         const recebido = recebidoPor(corpo.recebido_por);
         const checklists = await lerChecklists();
         const justificativa = texto(corpo.justificativa_sem_foto, 300);
-        const semFoto = !arm().disponivel && justificativa.length >= 10;
+        const naoConfigurado = !arm().disponivel;
+        const falhaRecente = ultimaFalhaArmazenamento > 0 && agora() - ultimaFalhaArmazenamento < FALHA_ARMAZENAMENTO_MS;
+        const ignorados = [];
         const r = await alterar(id, corpo, ator, {
             executor: true, podeQualquer,
             montar: async (atual, { quando }) => {
                 exigirTransicao(atual.status, 'concluida');
                 const itens = itensDoMotivo(checklists, atual.motivo);
-                const novas = corpo.checklist === undefined ? {} : validarRespostas(itens, corpo.checklist);
+                ignorados.length = 0;
+                const novas = corpo.checklist === undefined ? {} : validarRespostas(itens, corpo.checklist, { estrito: false, ignorados });
                 const respostas = juntarRespostas(atual.checklist, novas);
+                // Armazenamento "fora": sem bucket, falha real nos ultimos 10 min, ou
+                // falha de foto registrada NESTA OS (bucket existe, mas caiu na visita).
+                const causa = naoConfigurado ? 'nao_configurado' : (falhaRecente || atual.fotos_falha) ? 'falha' : null;
+                const semFoto = causa !== null && justificativa.length >= 10;
                 const faltando = faltandoNoChecklist(itens, respostas, atual.fotos_por_item, { semFoto });
                 if (faltando.length) {
                     throw erro(409, 'checklist_incompleto', `Falta preencher: ${faltando.map((x) => x.nome).join(', ')}`, {
-                        faltando, armazenamento_disponivel: Boolean(arm().disponivel),
+                        faltando, armazenamento_disponivel: causa === null, ignorados: [...ignorados],
                     });
                 }
                 const fotosFaltando = semFoto ? faltandoNoChecklist(itens, respostas, atual.fotos_por_item).filter((x) => x.tipo === 'foto').map((x) => x.id) : [];
@@ -704,7 +722,11 @@ function criarOs({ db, sse = null, agora = () => Date.now(), popPorId = null, ar
                     mudar: {
                         status: 'concluida', concluida_em: quando, servico_prestado: servico, recebido_por: recebido,
                         checklist: respostas,
-                        ...(fotosFaltando.length ? { fotos_dispensadas: { itens: fotosFaltando, motivo: justificativa, em: quando, por: quem(ator) } } : {}),
+                        // Foto dispensada SEMPRE fica para revisao de quem despacha (item 4 da
+                        // revisao): o tecnico fecha na casa do cliente, o controle vem depois.
+                        ...(fotosFaltando.length ? {
+                            fotos_dispensadas: { itens: fotosFaltando, motivo: justificativa, causa: naoConfigurado ? 'nao_configurado' : 'falha', revisar: true, em: quando, por: quem(ator) },
+                        } : {}),
                         checkout: { em: quando, ...geo, por: quem(ator) },
                     },
                     evento: {
@@ -716,7 +738,7 @@ function criarOs({ db, sse = null, agora = () => Date.now(), popPorId = null, ar
             },
         });
         const abertas = r.os.ocorrencia_id ? await abertasDaOcorrencia(r.os.ocorrencia_id) : 0;
-        return { ...r, ocorrencia: { id: r.os.ocorrencia_id ?? null, os_em_aberto: abertas, sugerir_encerrar: abertas === 0 } };
+        return { ...r, ignorados: [...ignorados], ocorrencia: { id: r.os.ocorrencia_id ?? null, os_em_aberto: abertas, sugerir_encerrar: abertas === 0 } };
     }
 
     /** Tecnico: pendente (cliente ausente, falta material, outra visita). Saindo da execucao, grava o check-out. */
@@ -780,7 +802,9 @@ function criarOs({ db, sse = null, agora = () => Date.now(), popPorId = null, ar
             const it = itensDoMotivo(checklists, atual.motivo).find((x) => x.id === itemId);
             if (!it || it.tipo !== 'foto') throw erro(400, 'item_invalido', `"${itemId}" nao e item de foto do checklist desta OS`);
         }
-        if (Number(atual.fotos_total ?? 0) >= MAX_FOTOS) throw erro(409, 'fotos_demais', `Ja tem ${MAX_FOTOS} fotos nesta OS (teto)`, { limite: MAX_FOTOS });
+        if (Number(atual.fotos_total ?? 0) >= MAX_FOTOS || Number(atual.fotos_enviadas ?? atual.fotos_total ?? 0) >= MAX_FOTOS_ENVIADAS) {
+            throw erro(409, 'fotos_demais', `Ja tem ${MAX_FOTOS} fotos nesta OS (teto)`, { limite: MAX_FOTOS });
+        }
     }
 
     /**
@@ -805,6 +829,9 @@ function criarOs({ db, sse = null, agora = () => Date.now(), popPorId = null, ar
             throw erro(415, 'tipo_arquivo', 'So JPG ou PNG (conferido pelo conteudo do arquivo)');
         }
         if (arq.erro) throw erro(400, 'arquivo_invalido', arq.erro.mensagem);
+        if (!armazenamentoPadrao.imagemCompleta(arq.buffer, arq.formato.ext)) {
+            throw erro(400, 'arquivo_incompleto', 'A foto chegou cortada (sem o fim do arquivo). Envie de novo.');
+        }
         const a = arm();
         if (!a.disponivel) throw armIndisponivel();
         const checklists = await lerChecklists();
@@ -833,6 +860,10 @@ function criarOs({ db, sse = null, agora = () => Date.now(), popPorId = null, ar
             await a.salvar(caminho, arq.buffer, { contentType: arq.formato.mime, nomeDownload });
         } catch (e) {
             console.error('⚠️ foto da OS (salvar no storage):', e?.message);
+            // Falha real: vale para o concluir com justificativa (processo e esta OS).
+            ultimaFalhaArmazenamento = agora();
+            try { await ref.update({ fotos_falha: { em: new Date(agora()).toISOString(), por: quem(ator) } }); }
+            catch (e2) { console.error('⚠️ foto da OS (marcar falha):', e2?.message); }
             throw erro(503, 'armazenamento_falhou', 'Nao consegui gravar a foto no armazenamento. Tente de novo.');
         }
         const quandoMs = agora();
@@ -848,11 +879,14 @@ function criarOs({ db, sse = null, agora = () => Date.now(), popPorId = null, ar
                     item_id: itemId, legenda, nome_arquivo: texto(corpo.nome_arquivo, 120) || null,
                     formato: ext, mime: arq.formato.mime, tamanho_bytes: arq.buffer.length, sha256: sha,
                     caminho, nome_download: nomeDownload, corpo_hash: corpoHash,
-                    os_id: ref.id, criado_em: quando, por: quem(ator),
+                    os_id: ref.id, criado_em: quando, por: quem(ator), ativo: true, removida: null,
                 };
                 const porItem = { ...(atual.fotos_por_item && typeof atual.fotos_por_item === 'object' ? atual.fotos_por_item : {}) };
                 if (itemId) porItem[itemId] = Number(porItem[itemId] ?? 0) + 1;
-                const mudar = { fotos_total: Number(atual.fotos_total ?? 0) + 1, fotos_por_item: porItem };
+                const mudar = {
+                    fotos_total: Number(atual.fotos_total ?? 0) + 1, fotos_por_item: porItem,
+                    fotos_enviadas: Number(atual.fotos_enviadas ?? atual.fotos_total ?? 0) + 1,
+                };
                 tx.set(fRef, dados);
                 tx.update(ref, mudar);
                 tx.set(ref.collection(SUB_EVENTOS).doc(idEvento(quandoMs, Number(atual.versao ?? 0), `foto-${fid}`)), {
@@ -861,8 +895,14 @@ function criarOs({ db, sse = null, agora = () => Date.now(), popPorId = null, ar
                 return { repetido: false, dados, os: { ...atual, ...mudar } };
             });
         } catch (e) {
-            // Recusado depois de subir (OS mudou no meio): o objeto sai, nada fica.
-            try { await a.apagar(caminho); } catch (e2) { console.error('⚠️ foto da OS (apagar upload recusado):', e2?.message); }
+            // Recusado depois de subir (OS mudou no meio): o objeto sai, nada fica —
+            // a menos que outro envio com a MESMA chave e o mesmo arquivo ja tenha
+            // gravado o metadado apontando para este objeto.
+            let emUso = false;
+            try { const f = await fRef.get(); emUso = f.exists && f.data()?.caminho === caminho; } catch (_) { emUso = true; }
+            if (!emUso) {
+                try { await a.apagar(caminho); } catch (e2) { console.error('⚠️ foto da OS (apagar upload recusado):', e2?.message); }
+            }
             throw e;
         }
         if (r.repetido && r.dados?.caminho !== caminho) {
@@ -882,22 +922,75 @@ function criarOs({ db, sse = null, agora = () => Date.now(), popPorId = null, ar
         const d = await ref.get();
         if (!d.exists) throw naoEncontrada();
         if (exigirMembro && !ehMembro(d.data(), ator)) throw naoEncontrada();
-        const snap = await ref.collection(SUB_ANEXOS).orderBy('criado_em', 'asc').limit(MAX_FOTOS * 2).get();
+        const snap = await ref.collection(SUB_ANEXOS).orderBy('criado_em', 'asc').limit(MAX_FOTOS_ENVIADAS).get();
         const a = arm();
-        const itens = [];
-        for (const f of snap.docs) {
+        const ativas = snap.docs.filter((f) => f.data()?.ativo !== false);
+        // Assinaturas em paralelo (revisao do PR da E3, item 9).
+        const itens = await Promise.all(ativas.map(async (f) => {
             const dados = f.data() || {};
             let url = null;
             if (a.disponivel && dados.caminho) {
                 try { url = await a.urlAssinada(dados.caminho, { segundos: FOTO_URL_SEGUNDOS, contentType: dados.mime, nomeDownload: dados.nome_download }); }
                 catch (e) { console.error('⚠️ foto da OS (url assinada):', e?.message); }
             }
-            itens.push({ ...visaoFoto(f.id, dados), url });
-        }
+            return { ...visaoFoto(f.id, dados), url };
+        }));
         return {
             ok: true, fotos: itens, limite: MAX_FOTOS, armazenamento_disponivel: Boolean(a.disponivel),
             expira_em: new Date(agora() + FOTO_URL_SEGUNDOS * 1000).toISOString(),
         };
+    }
+
+    /**
+     * Despacho: remove uma foto (foto errada, de outra casa). Soft delete do
+     * metadado (`ativo:false`, `removida`), contadores da OS descontados, evento
+     * `foto_removida`, e o objeto sai do armazenamento (falhou = fica pendente,
+     * como na A5). Repetir = mesma resposta (`repetido`).
+     */
+    async function removerFoto(id, fotoId, corpo = {}, ator = null) {
+        const motivo = texto(corpo.motivo, 200);
+        if (motivo.length < 3) throw erro(400, 'motivo_obrigatorio', 'motivo (3 a 200) obrigatorio');
+        const ref = col().doc(idValido(id));
+        if (!/^f[0-9a-f]{24}$/.test(String(fotoId ?? ''))) throw erro(404, 'nao_encontrado', 'Foto nao encontrada');
+        const fRef = ref.collection(SUB_ANEXOS).doc(String(fotoId));
+        const quandoMs = agora();
+        const quando = new Date(quandoMs).toISOString();
+        const r = await db.runTransaction(async (tx) => {
+            const atual = await carregar(tx, ref);
+            const f = await tx.get(fRef);
+            if (!f.exists) throw erro(404, 'nao_encontrado', 'Foto nao encontrada');
+            const foto = f.data() || {};
+            if (foto.ativo === false) return { repetido: true, foto, os: atual };
+            const removida = { em: quando, por: quem(ator), motivo };
+            const porItem = { ...(atual.fotos_por_item && typeof atual.fotos_por_item === 'object' ? atual.fotos_por_item : {}) };
+            if (foto.item_id && porItem[foto.item_id] !== undefined) {
+                porItem[foto.item_id] = Math.max(0, Number(porItem[foto.item_id]) - 1);
+                if (!porItem[foto.item_id]) delete porItem[foto.item_id];
+            }
+            const mudar = { fotos_total: Math.max(0, Number(atual.fotos_total ?? 0) - 1), fotos_por_item: porItem };
+            tx.update(fRef, { ativo: false, removida, arquivo_apagar_pendente: true });
+            tx.update(ref, mudar);
+            tx.set(ref.collection(SUB_EVENTOS).doc(idEvento(quandoMs, Number(atual.versao ?? 0), `foto-removida-${fotoId}`)), {
+                tipo: 'foto_removida', foto_id: String(fotoId), item_id: foto.item_id ?? null, texto: motivo, por: quem(ator), em: quando,
+            });
+            return { repetido: false, foto: { ...foto, ativo: false, removida, arquivo_apagar_pendente: true }, os: { ...atual, ...mudar } };
+        });
+        let arquivo = 'ja_removido';
+        if (r.foto.arquivo_apagar_pendente) {
+            try {
+                const a = arm();
+                if (!a.disponivel) throw new Error('indisponivel');
+                await a.apagar(r.foto.caminho);
+                await fRef.update({ arquivo_apagar_pendente: false, arquivo_apagado_em: new Date(agora()).toISOString() });
+                r.foto.arquivo_apagar_pendente = false;
+                arquivo = 'apagado';
+            } catch (e) {
+                console.error('⚠️ foto da OS (apagar do storage):', e?.message);
+                arquivo = 'apagar_pendente';
+            }
+        }
+        if (!r.repetido) avisar('os');
+        return { ok: true, repetido: r.repetido, foto: visaoFoto(String(fotoId), r.foto), os: publico(ref.id, r.os, agora()), arquivo };
     }
 
     /** Despacho: cancelar (com motivo). Nao mexe em rede nem em nada fora do atendimento. */
@@ -1213,7 +1306,7 @@ function criarOs({ db, sse = null, agora = () => Date.now(), popPorId = null, ar
 
     return {
         gerar, atribuir, agendar, aCaminho, checkin, concluir, pendente, cancelar, comentar, previaAviso, registrarAviso, ver, minhas, listar, sobreposicao, tecnicos,
-        marcarChecklist, enviarFoto, fotos,
+        marcarChecklist, enviarFoto, fotos, removerFoto,
     };
 }
 
@@ -1233,7 +1326,7 @@ async function usuariosDespacho(db) {
 const limparCacheTecnicos = (db) => { if (db) cacheUsuarios.delete(db); };
 
 module.exports = {
-    criarOs, limparCacheTecnicos, corpoParaAuditoria, ErroOs, ligado, ehRotaDeOs, textoDoModelo,
+    criarOs, limparCacheTecnicos, _limparFalhaArmazenamento: () => { ultimaFalhaArmazenamento = 0; }, corpoParaAuditoria, ErroOs, ligado, ehRotaDeOs, textoDoModelo,
     COLECAO, SUB_EVENTOS, SUB_ANEXOS, MAX_FOTOS, MOTIVOS, STATUS, FINAIS, TRANSICOES, JANELAS, MOTIVOS_PENDENCIA, FILTRO_DE_CONSULTA, MODELOS_AVISO,
     CONTADOR_PREFIXO, AVISOS_POR_HORA, ENVIANDO_MAX_MS, MODELO_DO_STATUS, hojeBrt, faixaDe, numeroDe, faltandoNoChecklist,
 };

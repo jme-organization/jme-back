@@ -30,6 +30,19 @@ const FORMATOS = [
 const formatoDe = (buf) => FORMATOS.find((f) => f.bate(buf)) || null;
 
 /**
+ * Imagem inteira? JPG termina em FFD9 (EOI) e PNG no chunk IEND — tolera ate 64
+ * bytes de lixo depois (alguns aparelhos completam). Pega upload cortado no
+ * meio, que os bytes magicos do comeco nao pegam. So para JPG/PNG.
+ */
+function imagemCompleta(buf, ext) {
+    if (!Buffer.isBuffer(buf) || !buf.length) return false;
+    const fim = buf.subarray(Math.max(0, buf.length - 64));
+    if (ext === 'jpg') { for (let i = fim.length - 2; i >= 0; i--) if (fim[i] === 0xff && fim[i + 1] === 0xd9) return true; return false; }
+    if (ext === 'png') return fim.includes(Buffer.from('IEND', 'latin1'));
+    return true;
+}
+
+/**
  * O arquivo em base64 (com ou sem prefixo `data:...;base64,`), com as regras da
  * A5: tamanho conferido ANTES de decodificar (5 MB), tipo pelos BYTES (PDF, JPG,
  * PNG). Devolve { erro: { mensagem, codigo? } | null, buffer, formato }.
@@ -111,6 +124,6 @@ function obter() {
 }
 
 module.exports = {
-    obter, bucketConfigurado, lerArquivoBase64, formatoDe, FORMATOS, MAX_BYTES,
+    obter, bucketConfigurado, lerArquivoBase64, imagemCompleta, formatoDe, FORMATOS, MAX_BYTES,
     _definir: (x) => { substituto = x || null; },
 };

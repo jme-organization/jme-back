@@ -26,8 +26,8 @@ const campo2 = { id: 'campo2', nome: 'Campo 2' };
 const popPorId = async (db, id) => ({ id: String(id), nome: { 1: 'JME' }[id] ?? null });
 const equipeOk = { acessoDe: resolverAcesso, popPermitidoPara: (acesso, pop) => escopo.popPermitido({ acesso }, pop) };
 
-const JPG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(200, 7)]);
-const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+const JPG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(200, 7), Buffer.from([0xff, 0xd9])]);
+const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]), Buffer.from([0, 0, 0, 0]), Buffer.from('IEND', 'latin1'), Buffer.from([0xae, 0x42, 0x60, 0x82])]);
 const PDF = Buffer.from('%PDF-1.4 teste');
 const b64 = (buf) => buf.toString('base64');
 
@@ -85,7 +85,7 @@ async function erro(promessa, status, codigo) {
 
 const RESPOSTAS_INSTALACAO = { serial_onu: 'ZTEG00000001', rx_dbm: -19.5, velocidade: 300 };
 
-beforeEach(() => { CFG._limparCache(); relogio = T0; armazenamento._definir(null); });
+beforeEach(() => { CFG._limparCache(); relogio = T0; armazenamento._definir(null); OS._limparFalhaArmazenamento(); });
 
 describe('cadastro de checklists (semente editavel)', () => {
     test('semente cobre os 7 motivos da OS, com os obrigatorios do plano', async () => {
@@ -175,6 +175,9 @@ describe('Cenario: Checklist trava a conclusao', () => {
         const ok = await s.marcarChecklist(os.id, { versao: 3, respostas: { causa: 'conector_sujo', rx_dbm: -21.3 } }, campo);
         assert.deepStrictEqual(ok.checklist_faltando.map((x) => x.id), ['foto_potencia']);
         await erro(s.concluir(os.id, { versao: 4, checklist: { velocidade: 'rapido' } }, campo), 400, 'checklist_invalido');
+        // no concluir, item que nao existe/de foto e IGNORADO (rascunho velho do aparelho), nao 400
+        const e = await erro(s.concluir(os.id, { versao: 4, checklist: { serial_onu: 'x', foto_potencia: true } }, campo), 409, 'checklist_incompleto');
+        assert.deepStrictEqual(e.corpo.ignorados, ['serial_onu', 'foto_potencia']);
     });
 
     test('checklist so em execucao; item obrigatorio desativado nao trava o concluir', async () => {
@@ -267,6 +270,9 @@ describe('Cenario: Foto grande ou de tipo errado', () => {
         await erro(s.enviarFoto(os.id, { chave: chave(), conteudo_base64: b64(PDF) }, campo), 415, 'tipo_arquivo');
         await erro(s.enviarFoto(os.id, { chave: chave(), conteudo_base64: b64(Buffer.from('GIF89a....')) }, campo), 415, 'tipo_arquivo');
         await erro(s.enviarFoto(os.id, { chave: chave(), conteudo_base64: '%%%' }, campo), 400, 'arquivo_invalido');
+        // cortada no meio: comeco certo, sem o fim (FFD9 / IEND)
+        await erro(s.enviarFoto(os.id, { chave: chave(), conteudo_base64: b64(JPG.subarray(0, 120)) }, campo), 400, 'arquivo_incompleto');
+        await erro(s.enviarFoto(os.id, { chave: chave(), conteudo_base64: b64(PNG.subarray(0, 11)) }, campo), 400, 'arquivo_incompleto');
         await erro(s.enviarFoto(os.id, { chave: chave(), conteudo_base64: b64(JPG), mime: 'image/jpeg' }, campo), 400, 'dados_invalidos');
         assert.strictEqual(arm.objetos.size, 0);
         assert.strictEqual(db._docs(`atd_os/${os.id}/anexos`).length, 0);
@@ -295,6 +301,8 @@ describe('Cenario: Foto grande ou de tipo errado', () => {
         const f = await s.concluir(os.id, { versao: 4, justificativa_sem_foto: 'Storage fora do ar na hora da visita' }, campo);
         assert.strictEqual(f.os.status, 'concluida');
         assert.deepStrictEqual(f.os.fotos_dispensadas.itens, ['foto_potencia', 'foto_instalacao']);
+        assert.strictEqual(f.os.fotos_dispensadas.causa, 'nao_configurado');
+        assert.strictEqual(f.os.fotos_dispensadas.revisar, true, 'dispensa sempre fica para revisao');
         // com armazenamento no ar, a justificativa nao dispensa nada
         const os2 = await emExecucao(svc(db, armFalso()));
         const s2 = svc(db, armFalso());
@@ -355,5 +363,103 @@ describe('auditoria da E3', () => {
         assert.deepStrictEqual(OS.corpoParaAuditoria('checklist', { versao: 3, respostas: { serial_onu: 'ZTEG1', rx_dbm: -19 } }), { versao: 3, itens: ['serial_onu', 'rx_dbm'] });
         assert.deepStrictEqual(OS.corpoParaAuditoria('concluir', { versao: 4, recebido_por: { nome: 'Ana', parentesco: 'mae' }, checklist: { velocidade: 1 } }),
             { versao: 4, com_gps: false, recebido_por: 'Ana', checklist: ['velocidade'] });
+    });
+});
+
+describe('revisao do PR da E3', () => {
+    test('item 1: bucket existe mas caiu — falha real libera a justificativa (na OS e por 10 min)', async () => {
+        const db = banco();
+        const s = svc(db, armFalso());
+        const os = await emExecucao(s);
+        await s.marcarChecklist(os.id, { versao: 3, respostas: RESPOSTAS_INSTALACAO }, campo);
+        const just = { justificativa_sem_foto: 'Upload falhou na casa do cliente' };
+        await erro(s.concluir(os.id, { versao: 4, ...just }, campo), 409, 'checklist_incompleto');
+        await erro(svc(db, armFalso({ falhaSalvar: true })).enviarFoto(os.id, { chave: chave(), conteudo_base64: b64(JPG) }, campo), 503, 'armazenamento_falhou');
+        assert.ok(db._doc('atd_os', os.id).fotos_falha, 'falha registrada na OS');
+        const f = await s.concluir(os.id, { versao: 4, ...just }, campo);
+        assert.strictEqual(f.os.fotos_dispensadas.causa, 'falha');
+        // outra OS: vale pela falha recente do processo; depois de 10 min, nao
+        const os2 = await emExecucao(s);
+        await s.marcarChecklist(os2.id, { versao: 3, respostas: RESPOSTAS_INSTALACAO }, campo);
+        relogio = T0 + 11 * 60 * 1000;
+        await erro(s.concluir(os2.id, { versao: 4, ...just }, campo), 409, 'checklist_incompleto');
+        relogio = T0 + 5 * 60 * 1000;
+        assert.strictEqual((await s.concluir(os2.id, { versao: 4, ...just }, campo)).os.status, 'concluida');
+    });
+
+    test('item 2: concluir devolve `ignorados`; o /checklist continua estrito', async () => {
+        const db = banco();
+        const s = svc(db, armFalso());
+        const g = await s.gerar('o1', { chave: chave(), motivo: 'preventiva', tecnico_id: 'campo', data: HOJE, janela: 'manha' }, ator, equipeOk);
+        await s.checkin(g.os.id, { versao: 1 }, campo);
+        await erro(s.marcarChecklist(g.os.id, { versao: 2, respostas: { velho: 'x' } }, campo), 400, 'checklist_invalido');
+        const f = await s.concluir(g.os.id, { versao: 2, checklist: { o_que_foi_feito: 'Limpeza', velho: 'x' } }, campo);
+        assert.deepStrictEqual(f.ignorados, ['velho']);
+        assert.deepStrictEqual(f.os.checklist, { o_que_foi_feito: 'Limpeza' });
+    });
+
+    test('item 5: remover foto (despacho) — ativo:false, contadores descontados, evento, objeto apagado; repetir = repetido', async () => {
+        const db = banco();
+        const arm = armFalso();
+        const s = svc(db, arm);
+        const os = await emExecucao(s);
+        const a = await s.enviarFoto(os.id, { chave: chave(), item_id: 'foto_potencia', conteudo_base64: b64(JPG) }, campo);
+        await s.enviarFoto(os.id, { chave: chave(), conteudo_base64: b64(PNG) }, campo);
+        await erro(s.removerFoto(os.id, a.foto.id, { motivo: '' }, ator), 400, 'motivo_obrigatorio');
+        await erro(s.removerFoto(os.id, 'f000000000000000000000000', { motivo: 'errada' }, ator), 404, 'nao_encontrado');
+        const r = await s.removerFoto(os.id, a.foto.id, { motivo: 'foto de outra casa' }, ator);
+        assert.strictEqual(r.arquivo, 'apagado');
+        assert.strictEqual(r.foto.ativo, false);
+        assert.strictEqual(r.os.fotos_total, 1);
+        assert.deepStrictEqual(r.os.fotos_por_item, {});
+        assert.strictEqual(arm.objetos.size, 1);
+        assert.strictEqual(db._doc(`atd_os/${os.id}/anexos`, a.foto.id).removida.motivo, 'foto de outra casa');
+        assert.strictEqual((await s.removerFoto(os.id, a.foto.id, { motivo: 'de novo' }, ator)).repetido, true);
+        const v = await s.ver(os.id, {});
+        assert.ok(v.eventos.some((e) => e.tipo === 'foto_removida' && e.foto_id === a.foto.id));
+        assert.ok(v.checklist.faltando.some((x) => x.id === 'foto_potencia'), 'foto obrigatoria volta a faltar');
+        const l = await s.fotos(os.id, {});
+        assert.strictEqual(l.fotos.length, 1, 'lista so com as ativas');
+    });
+
+    test('item 6: erro depois do commit nao apaga o objeto que o metadado gravado usa; sem metadado, apaga', async () => {
+        const db = banco();
+        const arm = armFalso();
+        const s = svc(db, arm);
+        const os = await emExecucao(s);
+        const original = db.runTransaction.bind(db);
+        // commit feito, mas o cliente recebe erro (ex.: contencao reportada depois)
+        db.runTransaction = async (fn) => { await original(fn); throw new Error('erro depois do commit'); };
+        await assert.rejects(s.enviarFoto(os.id, { chave: chave(), conteudo_base64: b64(JPG) }, campo));
+        const [anexo] = db._docs(`atd_os/${os.id}/anexos`);
+        assert.ok(anexo, 'metadado gravado');
+        assert.ok(arm.objetos.has(anexo[1].caminho), 'objeto do metadado fica');
+        // recusa ANTES de gravar o metadado: o objeto sai
+        db.runTransaction = async () => { throw new Error('recusado'); };
+        await assert.rejects(s.enviarFoto(os.id, { chave: chave(), conteudo_base64: b64(PNG) }, campo));
+        db.runTransaction = original;
+        assert.strictEqual(arm.objetos.size, 1);
+    });
+
+    test('item 9: lista assina as URLs em paralelo', async () => {
+        const db = banco();
+        const arm = armFalso();
+        let emVoo = 0;
+        let pico = 0;
+        arm.urlAssinada = async (c) => { emVoo++; pico = Math.max(pico, emVoo); await new Promise((ok) => setTimeout(ok, 5)); emVoo--; return `u/${c}`; };
+        const s = svc(db, arm);
+        const os = await emExecucao(s);
+        for (let i = 0; i < 3; i++) await s.enviarFoto(os.id, { chave: chave(), conteudo_base64: b64(JPG) }, campo);
+        const l = await s.fotos(os.id, {});
+        assert.strictEqual(l.fotos.length, 3);
+        assert.strictEqual(pico, 3);
+    });
+
+    test('item 7: imagemCompleta confere o fim do JPG (FFD9) e do PNG (IEND)', () => {
+        assert.ok(armazenamento.imagemCompleta(JPG, 'jpg'));
+        assert.ok(armazenamento.imagemCompleta(Buffer.concat([JPG, Buffer.alloc(10)]), 'jpg'), 'tolera lixo curto depois');
+        assert.ok(!armazenamento.imagemCompleta(JPG.subarray(0, 100), 'jpg'));
+        assert.ok(armazenamento.imagemCompleta(PNG, 'png'));
+        assert.ok(!armazenamento.imagemCompleta(PNG.subarray(0, 12), 'png'));
     });
 });
