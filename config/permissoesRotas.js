@@ -553,6 +553,8 @@ const TABELA = [
     ['GET', ['/api/atendimento/os'], 'os.ver'],
     // Minhas OS do dia: as do usuario logado (tecnico ou auxiliar), recortadas pelo POP.
     ['GET', ['/api/atendimento/os/minhas'], 'os.executar'],
+    // Quem pode ser escalado (id, nome, papel): so para quem despacha. Antes de /os/:id.
+    ['GET', ['/api/atendimento/os/tecnicos'], 'os.despachar'],
     // Ver: quem so executa (sem os.ver) so ve OS em que esta (senao 404, no handler).
     ['GET', ['/api/atendimento/os/:id'], ['os.ver', 'os.executar'], { popRede: 'atd_os' }],
     ['POST', ['/api/atendimento/os/:id/atribuir'], 'os.despachar', { ...ATD_OS, validar: corpoDeAtendimento({ versao: true }), corpoAuditoria: corpoOs('atribuir') }],

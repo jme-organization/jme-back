@@ -61,6 +61,7 @@ const ROTAS_OS = [
     ['post', '/api/atendimento/ocorrencias/o1/os', { chave: 'flag-desligada-1', motivo: 'reparo' }],
     ['get', '/api/atendimento/os'],
     ['get', '/api/atendimento/os/minhas'],
+    ['get', '/api/atendimento/os/tecnicos'],
     ['get', '/api/atendimento/os/x1'],
     ['post', '/api/atendimento/os/x1/atribuir', { versao: 1, tecnico_id: 'campo-e2' }],
     ['post', '/api/atendimento/os/x1/agendar', { versao: 1, data: '2099-01-01', janela: 'manha' }],
