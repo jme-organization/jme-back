@@ -75,8 +75,15 @@ test('pop e fora: leitura da query e casamento', () => {
     assert.strictEqual(lerFiltros({ fora: '1' }).fora, true);
     assert.strictEqual(lerFiltros({ fora: '0' }).fora, false);
     const pop = { id: '2', docId: '2', nome: 'OURO-PE' };
-    for (const alvo of ['OURO-PE', 'ouro-pe', 'OURO', 'ouro', '2']) assert.strictEqual(casaPop(pop, alvo), true, alvo);
-    assert.strictEqual(casaPop(pop, 'JME'), false);
+    const pops = [{ id: '1', docId: '1', nome: 'JME-PE' }, pop];
+    for (const alvo of ['OURO-PE', 'ouro-pe', 'OURO', 'ouro', '2']) assert.strictEqual(casaPop(pop, alvo, pops), true, alvo);
+    assert.strictEqual(casaPop(pop, 'JME', pops), false);
+    // Issue #11: sem a lista de POPs, o curto nao casa (nao da pra provar que e unico).
+    assert.strictEqual(casaPop(pop, 'OURO'), false);
+    assert.strictEqual(casaPop(pop, 'OURO-PE'), true);
+    // Curto ambiguo: nenhum dos dois.
+    const dois = [pop, { id: '3', docId: '3', nome: 'OURO-PB' }];
+    assert.strictEqual(casaPop(pop, 'OURO', dois), false);
     assert.strictEqual(casaPop(null, 'OURO'), false, 'sem POP conhecido nao entra no filtro');
     assert.strictEqual(casaPop(null, ''), true, 'sem filtro entra');
     const caidos = new Set(['cli1']);

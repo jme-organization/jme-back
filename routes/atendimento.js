@@ -20,6 +20,7 @@
 const { falhou } = require('../helpers/erroHttp');
 const escopo = require('../middleware/permissao');
 const popRede = require('../services/popRede');
+const popNome = require('../services/popNome');
 const { resolverAcesso } = require('../config/papeis');
 const CFG = require('../services/atendimento/config');
 const OC = require('../services/atendimento/ocorrencias');
@@ -44,15 +45,26 @@ module.exports = function setupAtendimentoRoutes(app, ctx) {
     } : undefined);
 
     /**
-     * POPs da copia do SGP (sao poucos: um por cidade). Revisao do PR #85, item 5:
-     * o nome/id pedido casa com a MESMA comparacao do `popPermitido` (sem acento,
-     * sem maiuscula, por nome, id ou docId), para lista e porta nunca divergirem.
+     * POPs da copia do SGP (sao poucos: um por cidade), pela regra unica de nome
+     * de POP (services/popNome.js, issue #11): `?pop=` aceita nome completo, id ou
+     * nome curto ("JME") se ele for unico; a porta usa a mesma lista e a mesma
+     * regra, para lista e porta nunca divergirem. Lista ilegivel/truncada = [].
      */
-    async function popsDaCopia() {
-        const snap = await ctx.db.collection('sgp_pops').limit(200).get();
-        return snap.docs.map((d) => ({ id: String(d.id), docId: d.id, nome: d.data()?.pop ?? d.data()?.nome ?? null }));
+    const popsDaCopia = async (req) => (await escopo.carregarPopsConhecidos(ctx.db, req)) || [];
+    /** `?pop=` -> { pop_id } | { status, corpo }. */
+    function popDaQuery(req, pops, valor) {
+        const achado = popNome.resolverPop(valor, pops);
+        if (!achado) return { status: 400, corpo: { ok: false, erro: 'POP desconhecido', codigo: 'pop_desconhecido' } };
+        if (!escopo.popPermitido(req, achado, pops)) return { status: 403, corpo: { ok: false, erro: 'POP fora do seu acesso', codigo: 'pop_negado' } };
+        return { pop_id: achado.docId };
     }
-    const casa = (valor, pop) => escopo.popPermitido({ acesso: { pops: [String(valor)] } }, pop);
+    // Escopo de quem pede: null = todos; lista = os pop_id (docId) dos POPs dele.
+    const popIdsDe = (req, pops) => (escopo.filtroDePop(req) === null ? null : pops.filter((p) => escopo.popPermitido(req, p, pops)).map((p) => p.docId));
+    // Outra pessoa (responsavel/equipe): o acesso DELA contra a mesma lista de POPs.
+    const conferirPessoasDe = async (req) => {
+        const pops = await escopo.carregarPopsConhecidos(ctx.db, req);
+        return { acessoDe: resolverAcesso, popPermitidoPara: (acesso, pop) => escopo.popPermitido({ acesso }, pop, pops) };
+    };
 
     // ── cadastros (setores, tipos, tags, origens, prazos) ──
     app.get('/api/atendimento/config', async (req, res) => {
@@ -76,15 +88,13 @@ module.exports = function setupAtendimentoRoutes(app, ctx) {
             for (const [k, v] of Object.entries(filtros)) if (Array.isArray(v) || (v !== undefined && typeof v === 'object')) return res.status(400).json({ ok: false, erro: `${k} invalido`, codigo: 'filtro_invalido' });
             if (Array.isArray(q.pop) || (q.pop !== undefined && typeof q.pop === 'object')) return res.status(400).json({ ok: false, erro: 'pop invalido', codigo: 'filtro_invalido' });
             const precisaPops = (q.pop !== undefined && q.pop !== '') || escopo.filtroDePop(req) !== null;
-            const pops = precisaPops ? await popsDaCopia() : [];
+            const pops = precisaPops ? await popsDaCopia(req) : [];
             if (q.pop !== undefined && q.pop !== '') {
-                const achados = pops.filter((p) => casa(q.pop, p));
-                if (achados.length !== 1) return res.status(400).json({ ok: false, erro: 'POP desconhecido', codigo: 'pop_desconhecido' });
-                if (!escopo.popPermitido(req, achados[0])) return res.status(403).json({ ok: false, erro: 'POP fora do seu acesso', codigo: 'pop_negado' });
-                filtros.pop_id = achados[0].id;
+                const r = popDaQuery(req, pops, q.pop);
+                if (r.status) return res.status(r.status).json(r.corpo);
+                filtros.pop_id = r.pop_id;
             }
-            // Escopo de quem pede: null = todos; lista = os pop_id dos POPs dele.
-            const popIds = escopo.filtroDePop(req) === null ? null : pops.filter((p) => escopo.popPermitido(req, p)).map((p) => p.id);
+            const popIds = popIdsDe(req, pops);
             res.json(await servico().listar(filtros, { popIds }));
         } catch (e) { tratar(res, e, 'atendimento-listar'); }
     });
@@ -114,10 +124,7 @@ module.exports = function setupAtendimentoRoutes(app, ctx) {
 
     app.post('/api/atendimento/ocorrencias/:id/responsavel', async (req, res) => {
         try {
-            const r = await servico().atribuir(req.params.id, req.body || {}, req.ator, {
-                acessoDe: resolverAcesso,
-                popPermitidoPara: (acesso, pop) => escopo.popPermitido({ acesso }, pop),
-            });
+            const r = await servico().atribuir(req.params.id, req.body || {}, req.ator, await conferirPessoasDe(req));
             req.alvoAuditoria = alvoDe(r.ocorrencia);
             res.json(r);
         } catch (e) { tratar(res, e, 'atendimento-responsavel'); }
@@ -143,7 +150,6 @@ module.exports = function setupAtendimentoRoutes(app, ctx) {
     const os = () => OS.criarOs({ db: ctx.db, sse: ctx.sseService, popPorId: popRede.popPorId });
     const restritoDe = (req) => escopo.filtroDePop(req) !== null;
     const podePopDe = (req) => (pop) => !restritoDe(req) || (pop !== null && escopo.popPermitido(req, pop));
-    const conferirPessoas = { acessoDe: resolverAcesso, popPermitidoPara: (acesso, pop) => escopo.popPermitido({ acesso }, pop) };
     // Despacho (os.despachar) ou acesso total mexe em qualquer OS do POP; quem so
     // executa, so nas OS em que esta (tecnico ou auxiliar).
     const despacha = (req) => escopo.temPermissao(req.acesso, 'os.despachar');
@@ -155,7 +161,7 @@ module.exports = function setupAtendimentoRoutes(app, ctx) {
 
     app.post('/api/atendimento/ocorrencias/:id/os', async (req, res) => {
         try {
-            const r = await os().gerar(req.params.id, req.body || {}, req.ator, { podePop: podePopDe(req), ...conferirPessoas });
+            const r = await os().gerar(req.params.id, req.body || {}, req.ator, { podePop: podePopDe(req), ...(await conferirPessoasDe(req)) });
             responder(req, res, r, r.repetido ? 200 : 201);
         } catch (e) { tratar(res, e, 'os-gerar'); }
     });
@@ -170,14 +176,13 @@ module.exports = function setupAtendimentoRoutes(app, ctx) {
             for (const [k, v] of Object.entries(filtros)) if (Array.isArray(v) || (v !== undefined && typeof v === 'object')) return res.status(400).json({ ok: false, erro: `${k} invalido`, codigo: 'filtro_invalido' });
             if (Array.isArray(q.pop) || (q.pop !== undefined && typeof q.pop === 'object')) return res.status(400).json({ ok: false, erro: 'pop invalido', codigo: 'filtro_invalido' });
             const precisaPops = (q.pop !== undefined && q.pop !== '') || restritoDe(req);
-            const pops = precisaPops ? await popsDaCopia() : [];
+            const pops = precisaPops ? await popsDaCopia(req) : [];
             if (q.pop !== undefined && q.pop !== '') {
-                const achados = pops.filter((p) => casa(q.pop, p));
-                if (achados.length !== 1) return res.status(400).json({ ok: false, erro: 'POP desconhecido', codigo: 'pop_desconhecido' });
-                if (!escopo.popPermitido(req, achados[0])) return res.status(403).json({ ok: false, erro: 'POP fora do seu acesso', codigo: 'pop_negado' });
-                filtros.pop_id = achados[0].id;
+                const r = popDaQuery(req, pops, q.pop);
+                if (r.status) return res.status(r.status).json(r.corpo);
+                filtros.pop_id = r.pop_id;
             }
-            const popIds = restritoDe(req) ? pops.filter((p) => escopo.popPermitido(req, p)).map((p) => p.id) : null;
+            const popIds = popIdsDe(req, pops);
             res.json(await os().listar(filtros, { popIds }));
         } catch (e) { tratar(res, e, 'os-listar'); }
     });
@@ -196,11 +201,11 @@ module.exports = function setupAtendimentoRoutes(app, ctx) {
     });
 
     app.post('/api/atendimento/os/:id/atribuir', async (req, res) => {
-        try { responder(req, res, await os().atribuir(req.params.id, req.body || {}, req.ator, { ...conferirPessoas, podePop: podePopDe(req) })); }
+        try { responder(req, res, await os().atribuir(req.params.id, req.body || {}, req.ator, { ...(await conferirPessoasDe(req)), podePop: podePopDe(req) })); }
         catch (e) { tratar(res, e, 'os-atribuir'); }
     });
     app.post('/api/atendimento/os/:id/agendar', async (req, res) => {
-        try { responder(req, res, await os().agendar(req.params.id, req.body || {}, req.ator, { ...conferirPessoas, podePop: podePopDe(req) })); }
+        try { responder(req, res, await os().agendar(req.params.id, req.body || {}, req.ator, { ...(await conferirPessoasDe(req)), podePop: podePopDe(req) })); }
         catch (e) { tratar(res, e, 'os-agendar'); }
     });
     app.post('/api/atendimento/os/:id/cancelar', async (req, res) => {

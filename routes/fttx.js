@@ -171,8 +171,10 @@ module.exports = function setupRotasFttx(app, ctx) {
             // total_geral, paginas e resumo contam so o recorte.
             const filtros = fttxLista.lerFiltros(req.query);
             if (filtros.pop) {
+                // Nome curto so com a lista de POPs da porta (sem ela, so o exato).
+                const pops = await escopo.carregarPopsConhecidos(firebaseDb, req);
                 const doPop = [];
-                for (const o of onus) if (fttxLista.casaPop(await resolver.onuDaLista(o), filtros.pop)) doPop.push(o);
+                for (const o of onus) if (fttxLista.casaPop(await resolver.onuDaLista(o), filtros.pop, pops)) doPop.push(o);
                 onus = doPop;
             }
             let foraOrigem = null;
