@@ -16,6 +16,8 @@ const oc = (extra) => ({
     prioridade: 'normal', descricao: 'Sem internet', contato: { nome: 'Ana Teste', telefone: '81900000001' }, os_ids: [], versao: 1, ...extra,
 });
 const db = criarFirestoreFalso({
+    // Fatia E3: checklist vazio em todo motivo (as rotas do checklist tem teste proprio).
+    atd_config: { checklists: { valores: Object.fromEntries(require('../services/atendimento/config').MOTIVOS_CHECKLIST.map((m) => [m, []])), versao: 1 } },
     sgp_pops: { 1: { id: 1, pop: 'JME' }, 2: { id: 2, pop: 'OURO' } },
     cad_clientes: { c1: { nome: 'Ana Teste' }, c2: { nome: 'Bia Teste' } },
     cad_contratos: { k1: { cliente_id: 'c1', pop_id: '1' }, k2: { cliente_id: 'c2', pop_id: '2' } },

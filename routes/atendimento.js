@@ -3,7 +3,8 @@
 // Fatia E1 (plano .specs/planos/ocorrencias-e-os.md): ocorrencias com protocolo
 // e os cadastros do atendimento. Fatia E2: ordens de servico (gerar da
 // ocorrencia, despacho, agenda, Minhas OS do dia), atras de `OS_ENABLED`
-// (desligada = 404 em config/httpApp.js, antes da porta). Rota fina: a regra
+// (desligada = 404 em config/httpApp.js, antes da porta). Fatia E3: checklist
+// e fotos da OS (fotos pelo armazenamento da A5). Rota fina: a regra
 // mora em services/atendimento/*. O aviso ao cliente (unico envio de WhatsApp
 // da fase E) mora em routes/atendimentoAviso.js.
 //
@@ -239,6 +240,25 @@ module.exports = function setupAtendimentoRoutes(app, ctx) {
             catch (e) { tratar(res, e, `os-${caminho}`); }
         });
     }
+    // ── checklist e fotos (fatia E3) ──
+    app.post('/api/atendimento/os/:id/checklist', async (req, res) => {
+        try { responder(req, res, await os().marcarChecklist(req.params.id, req.body || {}, req.ator, { podeQualquer: despacha(req) })); }
+        catch (e) { tratar(res, e, 'os-checklist'); }
+    });
+    app.post('/api/atendimento/os/:id/fotos', async (req, res) => {
+        try {
+            const r = await os().enviarFoto(req.params.id, req.body || {}, req.ator, { podeQualquer: despacha(req) });
+            req.alvoAuditoria = { ...alvoOs(r.os), foto: r.foto?.id ?? null };
+            res.status(r.repetido ? 200 : 201).json(r);
+        } catch (e) { tratar(res, e, 'os-foto'); }
+    });
+    app.get('/api/atendimento/os/:id/fotos', async (req, res) => {
+        try {
+            const exigirMembro = !escopo.temPermissao(req.acesso, 'os.ver');
+            res.json(await os().fotos(req.params.id, { ator: req.ator, exigirMembro }));
+        } catch (e) { tratar(res, e, 'os-fotos'); }
+    });
+
     app.post('/api/atendimento/os/:id/comentarios', async (req, res) => {
         try {
             const r = await os().comentar(req.params.id, req.body || {}, req.ator, { podeQualquer: despacha(req) });
