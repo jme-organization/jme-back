@@ -1034,6 +1034,9 @@ function criarOs({
                         }
                         recInfo = { id: String(atual.recolhimento_id), estado: 'concluido', comodato_devolvidos: rec.devolvidos, ja_estava: null };
                     } else {
+                        if (devolver !== false) {
+                            throw erro(409, 'recolhimento_fechado', 'Este recolhimento ja foi fechado: nao da para devolver comodato por aqui (devolva na ficha do contrato).', { estado: rd.exists ? (rd.data()?.estado ?? null) : null });
+                        }
                         recInfo = { id: String(atual.recolhimento_id), estado: rd.exists ? (rd.data()?.estado ?? null) : null, comodato_devolvidos: [], ja_estava: rd.exists ? (rd.data()?.estado ?? 'desconhecido') : 'nao_existe' };
                     }
                 }

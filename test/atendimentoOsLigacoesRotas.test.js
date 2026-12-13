@@ -358,6 +358,14 @@ describe('Cenario: recolhimento vira OS (rotas)', () => {
         assert.strictEqual(g.body.os.motivo, 'recolhimento');
         assert.strictEqual(g.body.os.recolhimento_id, 'r1');
 
+        // Com OS_ENABLED=true e OS de retirada aberta, a rota da A1 recusa (409 recolhimento_com_os)
+        const a1Bloq = await chamar('post', '/api/cadastro/recolhimentos/r1/concluir', atendente, { nota: 'tentativa pela A1', comodato_devolvido: true });
+        assert.strictEqual(a1Bloq.status, 409, JSON.stringify(a1Bloq.body));
+        assert.strictEqual(a1Bloq.body.codigo, 'recolhimento_com_os');
+        assert.strictEqual(a1Bloq.body.os_id, g.body.os.id);
+        assert.strictEqual(db._doc('cad_recolhimentos', 'r1').estado, 'aberto');
+        assert.strictEqual(db._doc('cad_comodato', 'q1').estado, 'recolhimento_aberto');
+
         const id = g.body.os.id;
         assert.strictEqual((await chamar('post', `/api/atendimento/os/${id}/checkin`, campo, { versao: 1 })).status, 200);
         const fim = await chamar('post', `/api/atendimento/os/${id}/concluir`, campo, { versao: 2, comodato_devolvido: ['q1'], servico_prestado: 'ONU retirada' });

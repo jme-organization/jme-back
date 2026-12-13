@@ -108,11 +108,22 @@ const alertaPadrao = (evento, texto) => require('../alertaService').notificar(ev
  *     false = o comodato nao muda (quem recolhe confirma o que voltou).
  *   - `extra`: campos a mais no recolhimento (ex.: a OS que fechou).
  */
-async function prepararConclusaoRecolhimento(db, ler, ref, { nota = null, devolver = false, ator = null, quando, extra = {} } = {}) {
+async function prepararConclusaoRecolhimento(db, ler, ref, { nota = null, devolver = false, ator = null, quando, extra = {}, recusarSeOsAberta = false } = {}) {
     const d = await ler(ref);
     if (!d.exists) throw new ErroCadastro(404, { erro: 'Recolhimento nao encontrado' });
     const rec = d.data() || {};
     if (rec.estado !== 'aberto') throw new ErroCadastro(409, { erro: 'Recolhimento ja concluido', codigo: 'ja_concluido' });
+    if (recusarSeOsAberta && typeof rec.os_id === 'string' && M.ID_SEGURO.test(rec.os_id)) {
+        const o = await ler(db.collection('atd_os').doc(rec.os_id));
+        if (o.exists && o.data()?.em_aberto) {
+            throw new ErroCadastro(409, {
+                erro: 'Este recolhimento tem OS de retirada em aberto: conclua pela OS (ou cancele a OS antes).',
+                codigo: 'recolhimento_com_os',
+                os_id: o.id,
+                numero: o.data()?.numero ?? null,
+            });
+        }
+    }
     let alvo = rec;
     if (Array.isArray(devolver)) {
         const doRec = new Set((Array.isArray(rec.comodato_ids) ? rec.comodato_ids : []).map(String));
@@ -714,8 +725,9 @@ function criarCadastro({ db, ponte = null, subst = null, disjuntor = null, sse =
         if (devolver !== undefined && devolver !== null && typeof devolver !== 'boolean') throw new ErroCadastro(400, { erro: 'comodato_devolvido deve ser true/false', codigo: 'dados_invalidos' });
         const ref = col(M.COLECOES.recolhimentos).doc(String(id));
         const quando = agoraISO();
+        const recusarSeOsAberta = process.env.OS_ENABLED === 'true';
         return db.runTransaction(async (tx) => {
-            const p = await prepararConclusaoRecolhimento(db, (x) => tx.get(x), ref, { nota, devolver: devolver === true, ator, quando });
+            const p = await prepararConclusaoRecolhimento(db, (x) => tx.get(x), ref, { nota, devolver: devolver === true, ator, quando, recusarSeOsAberta });
             p.gravar(tx);
             return p.dados;
         });

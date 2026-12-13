@@ -209,16 +209,49 @@ describe('Cenario: recolhimento vira OS', () => {
         assert.strictEqual(db._doc('cad_comodato', 'q1').estado, 'recolhimento_aberto');
     });
 
-    test('recolhimento ja fechado por outro caminho: a OS conclui e so registra', async () => {
+    test('recolhimento ja fechado por outro caminho: com comodato_devolvido recusa (409 recolhimento_fechado); sem ele conclui e registra', async () => {
         const db = banco();
         const s = svc(db);
         const r = await s.gerarRecolhimento('r1', { chave: chave(), tecnico_id: 'campo', data: HOJE, janela: 'manha' }, ator, equipeOk);
         const v = await emExecucao(s, r.os);
         await db.collection('cad_recolhimentos').doc('r1').set({ estado: 'concluido' }, { merge: true });
-        const fim = await s.concluir(r.os.id, { versao: v, comodato_devolvido: true }, campo);
+        await erro(s.concluir(r.os.id, { versao: v, comodato_devolvido: true }, campo), 409, 'recolhimento_fechado');
+        await erro(s.concluir(r.os.id, { versao: v, comodato_devolvido: ['q1'] }, campo), 409, 'recolhimento_fechado');
+        assert.strictEqual(db._doc('atd_os', r.os.id).status, 'em_execucao', 'nao concluiu ao recusar devolucao');
+        const fim = await s.concluir(r.os.id, { versao: v }, campo);
         assert.strictEqual(fim.os.status, 'concluida');
         assert.strictEqual(fim.recolhimento.ja_estava, 'concluido');
         assert.strictEqual(db._doc('cad_comodato', 'q1').estado, 'recolhimento_aberto');
+    });
+
+    test('concluirRecolhimento da A1 recusa (409 recolhimento_com_os) com OS_ENABLED e OS aberta; libera se OS cancelada ou flag desligada', async () => {
+        const { criarCadastro } = require('../services/cadastro/contratos');
+        const salvo = process.env.OS_ENABLED;
+        try {
+            process.env.OS_ENABLED = 'true';
+            const db = banco();
+            const s = svc(db);
+            const cad = criarCadastro({ db, agora: () => relogio, alertar: async () => {} });
+            const r = await s.gerarRecolhimento('r1', { chave: chave(), tecnico_id: 'campo', data: HOJE, janela: 'manha' }, ator, equipeOk);
+            await erro(cad.concluirRecolhimento('r1', { nota: 'pela A1', comodato_devolvido: true }, ator), 409, 'recolhimento_com_os');
+            assert.strictEqual(db._doc('cad_recolhimentos', 'r1').estado, 'aberto');
+            // Com OS_ENABLED desligada, comporta-se como antes e fecha mesmo com os_id aberto.
+            process.env.OS_ENABLED = 'false';
+            const db2 = banco();
+            const s2 = svc(db2);
+            const cad2 = criarCadastro({ db: db2, agora: () => relogio, alertar: async () => {} });
+            await s2.gerarRecolhimento('r1', { chave: chave(), tecnico_id: 'campo', data: HOJE, janela: 'manha' }, ator, equipeOk);
+            const okOff = await cad2.concluirRecolhimento('r1', { nota: 'flag off' }, ator);
+            assert.strictEqual(okOff.estado, 'concluido');
+            // Com OS_ENABLED ligada e OS cancelada, A1 volta a poder concluir.
+            process.env.OS_ENABLED = 'true';
+            await s.cancelar(r.os.id, { versao: 1, motivo: 'cliente trouxe na loja' }, ator);
+            const okCanc = await cad.concluirRecolhimento('r1', { nota: 'entregue na loja', comodato_devolvido: true }, ator);
+            assert.strictEqual(okCanc.estado, 'concluido');
+            assert.strictEqual(db._doc('cad_comodato', 'q1').estado, 'devolvido');
+        } finally {
+            if (salvo === undefined) delete process.env.OS_ENABLED; else process.env.OS_ENABLED = salvo;
+        }
     });
 
     test('recolhimento fechado, inexistente, ou de outro POP', async () => {
