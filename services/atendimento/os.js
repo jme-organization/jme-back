@@ -193,6 +193,11 @@ const numeroDe = (ano, n) => `OS-${ano}-${String(n).padStart(6, '0')}`;
 const round5 = (x) => Math.round(x * 1e5) / 1e5;
 const diasEntre = (a, b) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86400000);
 const digitos = (v) => String(v ?? '').replace(/\D/g, '');
+const sgpIdDe = (v) => {
+    if (v === undefined || v === null) return null;
+    const s = String(v).trim();
+    return s || null;
+};
 // Id do evento ordenavel: a linha do tempo le por `em`, e no empate (mesmo
 // milissegundo, ex.: "criada" e "agendada" ao gerar) o Firestore desempata pelo
 // id. Versao com zeros a esquerda mantem a ordem em que as mudancas aconteceram.
@@ -602,7 +607,7 @@ function criarOs({
             const dados = {
                 numero: numeroDe(ano, n), ocorrencia_id: String(ocorrenciaId), protocolo: o.protocolo ?? null,
                 cliente_id: clienteId, cliente_nome: cli?.exists ? (cli.data()?.nome ?? null) : null,
-                contrato_id: String(o.contrato_id), servico_id: servicoId,
+                contrato_id: String(o.contrato_id), sgp_contrato_id: sgpIdDe(contrato.sgp_contrato_id), servico_id: servicoId,
                 pop_id: pop?.id ?? null, pop: pop?.nome ?? null,
                 motivo, externa: normal.externa, prioridade, prazo_em: OC.prazoDe(criada, prioridade, cfg.sla),
                 descricao: descricao ?? o.descricao ?? null,
@@ -744,7 +749,7 @@ function criarOs({
             const status = d.agenda && pessoas.length ? 'agendada' : 'aberta';
             const dados = {
                 numero: numeroDe(ano, nOs), ocorrencia_id: ocId, protocolo: ocDados.protocolo,
-                cliente_id: clienteId, cliente_nome: contato.nome, contrato_id: alvo.contratoId, servico_id: alvo.servicoId ?? null,
+                cliente_id: clienteId, cliente_nome: contato.nome, contrato_id: alvo.contratoId, sgp_contrato_id: sgpIdDe(contrato.sgp_contrato_id), servico_id: alvo.servicoId ?? null,
                 pop_id: alvo.pop?.id ?? null, pop: alvo.pop?.nome ?? null,
                 motivo, externa: false, prioridade, prazo_em: prazo, descricao,
                 endereco: contrato.endereco_instalacao ?? null, contato,
@@ -1652,7 +1657,20 @@ function criarOs({
         const os = d.data() || {};
         const itens = itensDoMotivo(await lerChecklists(), os.motivo);
         const checklist = { itens, faltando: faltandoNoChecklist(itens, os.checklist, os.fotos_por_item), limite_fotos: MAX_FOTOS };
-        return { ok: true, os: publico(d.id, os, agora()), eventos, eventos_cortados: snap.size > MAX_EVENTOS, checklist };
+        // Issue #36: sgp_contrato_id para acoes de rede dentro da OS (tecnico sem clientes.ver).
+        // Se a OS ja tiver gravado, usa sem leitura extra; senao le o contrato uma vez.
+        let sgpContratoId = sgpIdDe(os.sgp_contrato_id);
+        if (!sgpContratoId && os.contrato_id && ID_SEGURO.test(String(os.contrato_id))) {
+            const k = await db.collection('cad_contratos').doc(String(os.contrato_id)).get();
+            sgpContratoId = k.exists ? sgpIdDe(k.data()?.sgp_contrato_id) : null;
+        }
+        return {
+            ok: true,
+            os: { ...publico(d.id, os, agora()), sgp_contrato_id: sgpContratoId },
+            eventos,
+            eventos_cortados: snap.size > MAX_EVENTOS,
+            checklist,
+        };
     }
 
     /**
