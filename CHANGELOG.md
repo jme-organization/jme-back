@@ -5,6 +5,17 @@ Todas as mudanças relevantes deste projeto. Formato baseado em
 
 ## [Não lançado]
 
+### Adicionado
+
+- OS (fatia E4, atrás de `OS_ENABLED`): ligações da OS com cadastro, recolhimento, comodato e ações de rede da fase D (#32):
+  - OS de instalação a partir do wizard de cliente/contrato novo (`instalacao` em `POST /api/cadastro/clientes` e `POST /api/cadastro/clientes/:id/contratos`, com chave derivada da chave do wizard) e rota direta `POST /api/atendimento/contratos/:id/instalacao` (cria ocorrência `pedido_instalacao` + OS numa transação)
+  - OS de retirada a partir de recolhimento (`POST /api/atendimento/recolhimentos/:id/os`): ao concluir a OS, fecha o recolhimento na mesma transação pela regra da A1 (`comodato_devolvido`: `true`, lista de ids ou omitido)
+  - Comodato da A5 na conclusão da OS (`comodato` em `POST /api/atendimento/os/:id/concluir` para `instalacao` e `troca_equipamento`) e `ofertas` pós-conclusão (ativar contrato, registrar/devolver comodato, boas-vindas, editar endereço)
+  - Ações de rede da fase D dentro da OS (`os_id` em `/api/rede/sessao/derrubar`, `/api/rede/servico/mac`, `/api/fttx/operacao` e `/api/fttx/autorizar`, atrás de `OS_ENABLED` + `REDE_ACOES_ENABLED`), anotando o job em `jobs_rede` e na linha do tempo da OS; flag `REDE_EXIGE_OS` (desligada por padrão) exige `os_id` para ações de ONU e troca de MAC fora de acesso total (`403 exige_os`) e `GET /api/rede/servico/:contratoId` informa `exige_os`
+  - Diagnóstico da ONU (online, LOS, dying-gasp, sinal) gravado na abertura da OS de reparo (`services/osDiagnostico.js`, só leitura e com prazo `OS_DIAGNOSTICO_PRAZO_MS`)
+  - Revisão de fotos dispensadas: `POST /api/atendimento/os/:id/fotos/revisao` (`os.despachar`, `{ versao, nota? }`) marca `fotos_dispensadas.revisar = false` com quem/quando/nota, grava evento `fotos_revisadas` na linha do tempo e audita a ação
+
+
 ## [1.25.0] - 2026-12-10
 
 ### Adicionado
