@@ -472,7 +472,8 @@ describe('fronteiras', () => {
     test('auditoria normalizada: sem coordenada, so se o toque teve GPS', () => {
         assert.deepStrictEqual(OS.corpoParaAuditoria('checkin', { versao: 2, geo: { lat: -23.5, lng: -46.6 }, x: 1 }), { versao: 2, com_gps: true });
         assert.deepStrictEqual(OS.corpoParaAuditoria('concluir', { versao: 3, servico_prestado: 'ok', comodato_devolvido: true, motivo_sem_gps: 'negou' }),
-            { versao: 3, servico_prestado: 'ok', com_gps: false, motivo_sem_gps: 'negou' });
+            // Fatia E4: a devolucao do comodato (OS de retirada) entra na auditoria.
+            { versao: 3, servico_prestado: 'ok', com_gps: false, motivo_sem_gps: 'negou', comodato_devolvido: true });
         assert.deepStrictEqual(OS.corpoParaAuditoria('aviso', { chave: 'abcdefgh', modelo: 'agendada', texto: 'x'.repeat(500), telefone: '81900000009' }),
             { chave: 'abcdefgh', modelo: 'agendada', texto: 'x'.repeat(200) });
         assert.deepStrictEqual(OS.corpoParaAuditoria('gerar', { chave: 'abcdefgh', motivo: 'reparo', tecnico_id: 'campo', auxiliares: ['a', 1], pop_id: '9', endereco: 'x' }),
