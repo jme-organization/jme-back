@@ -474,7 +474,7 @@ module.exports = function setupRotasFttx(app, ctx) {
             };
             const barrado = await guarda.barrar(req, { ...travasOnu(), popDe: popDaPon });
             if (barrado) return res.status(barrado.status).json(barrado.corpo);
-            const vinculo = await redeOs.preparar(req, 'rede.autorizar_onu', { contratoId });
+            const vinculo = await redeOs.preparar(req, 'rede.autorizar_onu', { contratoId, login: pppoeLogin });
             if (vinculo.falha) return res.status(vinculo.falha.status).json(vinculo.falha.corpo);
 
             const dj = disjuntor.reservar({ acao: 'fttx autorizar', quem: req.ator?.nome || null, pop: req.popAlvo || null },

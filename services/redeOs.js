@@ -42,8 +42,18 @@ function criarRedeOs({ db, sse = null, contratoDaCopia = sgpRede.contratoDaCopia
         return (copia.onus || []).some((o) => String(o.id) === String(onu.onuId) && serial(o.phy_addr) === serial(onu.phyAddr));
     }
 
+    /** O login PPPoE pertence ao contrato da OS, pela copia do SGP? */
+    async function loginDoContrato(login, contrato) {
+        const sgpId = sgpIdDe(contrato);
+        const alvo = typeof login === 'string' ? login.trim().toLowerCase() : '';
+        if (!sgpId || !alvo) return false;
+        const copia = await contratoDaCopia(db, sgpId);
+        if (!copia) return false;
+        return (copia.logins || []).some((l) => typeof l === 'string' && l.trim().toLowerCase() === alvo);
+    }
+
     /**
-     * Antes da acao. `alvo`: { contratoId } (sessao, MAC, autorizar) ou
+     * Antes da acao. `alvo`: { contratoId, login? } (sessao, MAC, autorizar) ou
      * { onu: { onuId, phyAddr } } (reset, desautorizar). Devolve:
      *   { os: null }                     -> sem vinculo (flag desligada ou sem os_id e sem exige_os)
      *   { os: { id, numero } }           -> acao ligada a esta OS
@@ -69,8 +79,13 @@ function criarRedeOs({ db, sse = null, contratoDaCopia = sgpRede.contratoDaCopia
         const outro = { falha: { status: 409, corpo: { ok: false, codigo: 'os_de_outro_contrato', erro: 'Esta OS e de outro contrato: a acao tem que ser no cliente da OS.' } } };
         if (alvo.onu) {
             if (!(await onuDoContrato(alvo.onu, r.contrato))) return outro;
-        } else if (!mesmoContrato(alvo.contratoId, r.contrato)) {
-            return outro;
+        } else {
+            if (!mesmoContrato(alvo.contratoId, r.contrato)) return outro;
+            if (alvo.login !== undefined && alvo.login !== null && alvo.login !== '') {
+                if (!(await loginDoContrato(alvo.login, r.contrato))) {
+                    return { falha: { status: 409, corpo: { ok: false, codigo: 'login_de_outro_contrato', erro: 'Este login PPPoE nao pertence ao contrato desta OS.' } } };
+                }
+            }
         }
         return { os: { id: r.os.id, numero: r.os.numero ?? null } };
     }

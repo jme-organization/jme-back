@@ -439,8 +439,9 @@ describe('Cenario: acao de rede dentro da OS (REDE_ACOES_ENABLED + REDE_EXIGE_OS
         assert.strictEqual(macOs.body.job.os_id, osId);
 
         fakeOlt.onus = [];
+        // Autorizar com pppoeLogin que pertence ao contrato da OS (case-insensitive) -> 202
         const autOs = await chamar('post', '/api/fttx/autorizar', interno, {
-            serial: '48575443CCCC0009', slot: 1, pon: 1, contratoId: '100', motivo: 'onu nova', os_id: osId,
+            serial: '48575443CCCC0009', slot: 1, pon: 1, contratoId: '100', pppoeLogin: 'CLI.JME', motivo: 'onu nova', os_id: osId,
         });
         assert.strictEqual(autOs.status, 202, JSON.stringify(autOs.body));
         assert.strictEqual(autOs.body.job.os_id, osId);
@@ -481,6 +482,14 @@ describe('Cenario: acao de rede dentro da OS (REDE_ACOES_ENABLED + REDE_EXIGE_OS
         });
         assert.strictEqual(idCru.status, 409);
         assert.strictEqual(idCru.body.codigo, 'os_de_outro_contrato');
+
+        // Autorizar com pppoeLogin de OUTRO contrato ('cli.ouro' em OS do contrato 100) -> 409 login_de_outro_contrato
+        const loginOutro = await chamar('post', '/api/fttx/autorizar', interno, {
+            serial: '48575443DDDD0003', slot: 1, pon: 1, contratoId: '100', pppoeLogin: 'cli.ouro', motivo: 'onu nova', os_id: osJme,
+        });
+        assert.strictEqual(loginOutro.status, 409);
+        assert.strictEqual(loginOutro.body.codigo, 'login_de_outro_contrato');
+        assert.strictEqual(fakeOlt.comandos.length, 0);
 
         // OS de contrato criado no wizard (sem sgp_contrato_id) -> 409 contrato_sem_sgp e nada vai ao SGP
         await db.collection('atd_ocorrencias').doc('oSemSgp').set({
