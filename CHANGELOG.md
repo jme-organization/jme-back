@@ -5,6 +5,8 @@ Todas as mudanças relevantes deste projeto. Formato baseado em
 
 ## [Não lançado]
 
+## [1.26.0] - 2026-12-13
+
 ### Adicionado
 
 - OS (fatia E4, atrás de `OS_ENABLED`): ligações da OS com cadastro, recolhimento, comodato e ações de rede da fase D (#32):
@@ -15,6 +17,13 @@ Todas as mudanças relevantes deste projeto. Formato baseado em
   - Diagnóstico da ONU (online, LOS, dying-gasp, sinal) gravado na abertura da OS de reparo (`services/osDiagnostico.js`, só leitura e com prazo `OS_DIAGNOSTICO_PRAZO_MS`)
   - Revisão de fotos dispensadas: `POST /api/atendimento/os/:id/fotos/revisao` (`os.despachar`, `{ versao, nota? }`) marca `fotos_dispensadas.revisar = false` com quem/quando/nota, grava evento `fotos_revisadas` na linha do tempo e audita a ação
 
+### Segurança
+
+- O corpo da requisição só é lido depois da porta de autenticação: anônimo em rota protegida toma 401 sem o servidor ler até 10 MB (#27)
+
+### Corrigido
+
+- Teste de conciliação não depende mais do dia do mês (#33)
 
 ## [1.25.0] - 2026-12-10
 
