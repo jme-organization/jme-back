@@ -33,7 +33,16 @@
 //     (services/armazenamento.js + lerArquivoBase64: JPG/PNG pelos bytes, 5 MB,
 //     objeto privado, URL assinada de 5 min), metadado em `atd_os/<id>/anexos`,
 //     no maximo 10 por OS; `servico_prestado` e `recebido_por` no concluir.
-//   - Recolhimento e ligacoes com comodato/wizard ficam para a E4.
+//   - Fatia E4 (ligacoes com o resto, mesma flag): OS de instalacao a partir do
+//     contrato novo do wizard A2 (`gerarInstalacao`: ocorrencia "Pedido de
+//     instalacao" + OS numa transacao), OS de retirada a partir do recolhimento
+//     da A1 (`gerarRecolhimento`), e no concluir: o recolhimento fecha NA MESMA
+//     transacao (services/cadastro/contratos.js prepararConclusaoRecolhimento, a
+//     mesma regra da rota da A1) e o comodato da A5 registra o que o tecnico
+//     informou (services/cadastro/comodato.js registrar, com a chave dela).
+//     OS de reparo guarda o diagnostico da ONU na abertura (`diagnosticar`
+//     injetado pela rota: leitura, com prazo; falhou = OS nasce sem ele).
+//     As acoes de rede ligadas a OS (os_id, exige_os) moram em ./osRede.js.
 // =====================================================
 'use strict';
 
@@ -101,6 +110,49 @@ const ENVIANDO_MAX_MS = 2 * 60 * 1000;
 // modelo) so para quem despacha, em qualquer status: e o caminho para avisar
 // que a visita foi cancelada.
 const MODELO_DO_STATUS = { agendada: 'agendada', a_caminho: 'a_caminho', concluida: 'concluida' };
+
+// ── Fatia E4 ──
+// Tipo da ocorrencia que nasce junto da OS nos atalhos (ids da semente em ./config.js).
+const TIPO_OC_INSTALACAO = 'pedido_instalacao';
+const TIPO_OC_RECOLHIMENTO = 'recolhimento';
+// Origem das ocorrencias que nascem do cadastro (wizard A2, recolhimento A1).
+const ORIGEM_CADASTRO = 'cadastro';
+// Contrato que nao recebe instalacao.
+const STATUS_SEM_INSTALACAO = ['cancelado', 'inativo', 'inviavel'];
+// Comodato informado no concluir: so onde o tecnico ENTREGA equipamento.
+const MOTIVOS_COM_COMODATO = ['instalacao', 'troca_equipamento'];
+const MAX_COMODATO_CONCLUIR = 5;
+const CAMPOS_COMODATO_CONCLUIR = ['tipo', 'modelo', 'serial', 'mac', 'observacao'];
+// Diagnostico da ONU na abertura da OS de reparo: leitura do SGP com prazo curto
+// (a OS nunca espera mais que isto) e so os campos que a tela usa.
+const DIAG_PRAZO_MS = Number(process.env.OS_DIAGNOSTICO_PRAZO_MS) > 0 ? Number(process.env.OS_DIAGNOSTICO_PRAZO_MS) : 4000;
+const CAMPOS_DIAGNOSTICO = ['onu_id', 'serial', 'online', 'causa', 'rotulo', 'detalhe', 'acao', 'caiu_em', 'voltou_em',
+    'queda_duracao_s', 'rx', 'tx', 'olt_rx', 'recomendacao', 'em'];
+
+/** Promessa com prazo: passou de `ms` = rejeita (quem chama trata como "sem dado"). */
+function comPrazo(promessa, ms) {
+    let t;
+    const prazo = new Promise((_, rej) => { t = setTimeout(() => rej(new Error('prazo esgotado')), ms); if (t.unref) t.unref(); });
+    return Promise.race([promessa, prazo]).finally(() => clearTimeout(t));
+}
+
+/** Snapshot do diagnostico so com os campos conhecidos (e escalares curtos). */
+function limparDiagnostico(d, quandoISO) {
+    if (!d || typeof d !== 'object' || Array.isArray(d)) return null;
+    const saida = {};
+    for (const k of CAMPOS_DIAGNOSTICO) {
+        const v = d[k];
+        if (v === undefined) continue;
+        if (v === null || typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v))) saida[k] = v;
+        else if (typeof v === 'string') saida[k] = v.slice(0, 300);
+        else if (k === 'recomendacao' && typeof v === 'object' && !Array.isArray(v)) {
+            saida[k] = Object.fromEntries(Object.entries(v).filter(([, x]) => x === null || ['string', 'boolean', 'number'].includes(typeof x))
+                .slice(0, 10).map(([kk, x]) => [kk, typeof x === 'string' ? x.slice(0, 300) : x]));
+        }
+    }
+    saida.em = typeof saida.em === 'string' ? saida.em : quandoISO;
+    return saida;
+}
 // Ordem de preferencia do UNICO filtro de igualdade que vai para a consulta da
 // lista (o mais seletivo primeiro). Cada um tem indice (campo, criada_em desc) e
 // (campo, pop_id, criada_em desc) em firestore.indexes.json; o resto e em memoria.
@@ -121,7 +173,8 @@ const NOME_JANELA = { manha: 'no período da manhã', tarde: 'no período da tar
 const ligado = () => process.env.OS_ENABLED === 'true';
 // Toda rota da OS: /api/atendimento/os[/...] e /api/atendimento/ocorrencias/:id/os.
 // Mesmo casamento do Express (maiuscula indiferente, barra final opcional).
-const ROTA_OS = /^\/api\/atendimento\/(os(\/.*)?|ocorrencias\/[^/]+\/os\/?)$/i;
+// Fatia E4: OS de instalacao do contrato e OS de retirada do recolhimento.
+const ROTA_OS = /^\/api\/atendimento\/(os(\/.*)?|ocorrencias\/[^/]+\/os\/?|contratos\/[^/]+\/instalacao\/?|recolhimentos\/[^/]+\/os\/?)$/i;
 const ehRotaDeOs = (caminho) => ROTA_OS.test(String(caminho || ''));
 
 class ErroOs extends OC.ErroAtendimento {}
@@ -306,7 +359,7 @@ function corpoParaAuditoria(acao, b = {}) {
     const geo = () => (b.geo !== undefined && b.geo !== null ? { com_gps: true } : { com_gps: false, motivo_sem_gps: s(b.motivo_sem_gps, 120) });
     const base = { chave: s(b.chave, 100), versao: Number.isInteger(b.versao) ? b.versao : undefined };
     let campos = {};
-    if (acao === 'gerar') {
+    if (acao === 'gerar' || acao === 'instalacao' || acao === 'recolhimento') {
         campos = {
             motivo: s(b.motivo, 30), prioridade: s(b.prioridade, 20), externa: typeof b.externa === 'boolean' ? b.externa : undefined,
             descricao: s(b.descricao, 500), servico_id: s(b.servico_id, 100),
@@ -327,9 +380,16 @@ function corpoParaAuditoria(acao, b = {}) {
             recebido_por: typeof nomeRp === 'string' ? nomeRp.slice(0, 120) : undefined,
             checklist: b.checklist && typeof b.checklist === 'object' && !Array.isArray(b.checklist) ? Object.keys(b.checklist).slice(0, MAX_RESPOSTAS).map((k) => k.slice(0, 40)) : undefined,
             justificativa_sem_foto: s(b.justificativa_sem_foto, 200),
+            // Fatia E4: o que o tecnico informou de comodato (so tipo/serial/MAC) e a devolucao.
+            comodato: Array.isArray(b.comodato) ? b.comodato.slice(0, MAX_COMODATO_CONCLUIR).map((x) => (x && typeof x === 'object'
+                ? { tipo: s(x.tipo, 20), serial: s(x.serial, 40), mac: s(x.mac, 17) } : null)) : undefined,
+            comodato_devolvido: typeof b.comodato_devolvido === 'boolean' ? b.comodato_devolvido
+                : (Array.isArray(b.comodato_devolvido) ? b.comodato_devolvido.filter((x) => typeof x === 'string').slice(0, 50).map((x) => x.slice(0, 100)) : undefined),
         };
     } else if (acao === 'foto_remover') {
         campos = { motivo: s(b.motivo, 200) };
+    } else if (acao === 'foto_revisao') {
+        campos = { nota: s(b.nota, 500) };
     } else if (acao === 'checklist') {
         const r = b.respostas;
         campos = { itens: r && typeof r === 'object' && !Array.isArray(r) ? Object.keys(r).slice(0, MAX_RESPOSTAS).map((k) => k.slice(0, 40)) : undefined };
@@ -360,8 +420,16 @@ function corpoParaAuditoria(acao, b = {}) {
  *   agora    () => ms
  *   popPorId (db, id) => { id, nome } | null — services/popRede
  */
-function criarOs({ db, sse = null, agora = () => Date.now(), popPorId = null, armazenamento = null } = {}) {
+function criarOs({
+    db, sse = null, agora = () => Date.now(), popPorId = null, armazenamento = null,
+    diagnosticar = null, comodato = null, recolhimento = null, auditar = null,
+} = {}) {
     const col = () => db.collection(COLECAO);
+    // Fatia E4: o comodato e o recolhimento sao os servicos da A5/A1 (a mesma
+    // regra e o mesmo registro); injetaveis no teste.
+    const comodatoSvc = () => comodato || require('../cadastro/comodato').criarComodato({ db, agora });
+    const prepararRecolhimento = (...a) => (recolhimento || require('../cadastro/contratos').prepararConclusaoRecolhimento)(...a);
+    const registrarAuditoria = (reg) => (auditar ? auditar(reg) : require('../auditoria').registrar(db, reg));
     const arm = () => armazenamento || armazenamentoPadrao.obter();
     const lerChecklists = () => CFG.ler(db, 'checklists', agora());
     const avisar = (...recursos) => {
@@ -562,8 +630,228 @@ function criarOs({ db, sse = null, agora = () => Date.now(), popPorId = null, ar
             return { repetido: false, dados };
         });
         if (!r.repetido) avisar('os', 'ocorrencias');
+        // Fatia E4: OS de reparo guarda o estado da ONU no momento da abertura.
+        const dados = !r.repetido && r.dados.motivo === 'reparo' ? await anexarDiagnostico(ref, r.dados) : r.dados;
+        const aviso = r.repetido ? [] : await sobreposicao(id, dados.equipe, dados.agenda, { podePop });
+        return { ok: true, repetido: r.repetido, os: publico(id, dados, agora()), sobreposicao: aviso };
+    }
+
+    /**
+     * Fatia E4: diagnostico da ONU do contrato (online, LOS, dying-gasp, sinal)
+     * gravado na OS recem-criada. Melhor esforco: `diagnosticar` ausente, sem
+     * resposta no prazo ou falhando = a OS segue sem ele (o campo fica null).
+     * Nao muda a `versao` (como a foto): e um retrato, nao uma decisao.
+     */
+    async function anexarDiagnostico(ref, dados) {
+        if (typeof diagnosticar !== 'function' || !dados?.contrato_id) return dados;
+        let bruto = null;
+        try {
+            bruto = await comPrazo(Promise.resolve().then(() => diagnosticar(String(dados.contrato_id))), DIAG_PRAZO_MS);
+        } catch (e) {
+            console.error('⚠️ OS (diagnostico da ONU):', e?.message);
+            return dados;
+        }
+        const quandoMs = agora();
+        const quando = new Date(quandoMs).toISOString();
+        const diag = limparDiagnostico(bruto, quando);
+        if (!diag) return dados;
+        try {
+            await ref.update({ diagnostico: diag });
+            await ref.collection(SUB_EVENTOS).doc(idEvento(quandoMs, Number(dados.versao ?? 1), 'c-diagnostico')).set({
+                tipo: 'diagnostico', texto: diag.rotulo ?? null, online: diag.online ?? null, causa: diag.causa ?? null,
+                por: { id: null, nome: 'sistema' }, em: quando,
+            });
+        } catch (e) {
+            console.error('⚠️ OS (gravar diagnostico):', e?.message);
+            return dados;
+        }
+        return { ...dados, diagnostico: diag };
+    }
+
+    /** Despacho opcional dos atalhos da E4: prioridade, agenda, tecnico, descricao. */
+    function lerDespacho(corpo) {
+        if (corpo.prioridade !== undefined && corpo.prioridade !== null && !CFG.PRIORIDADES.includes(corpo.prioridade)) {
+            throw erro(400, 'prioridade_invalida', `prioridade: ${CFG.PRIORIDADES.join(' | ')}`);
+        }
+        const temAgenda = corpo.data !== undefined || corpo.janela !== undefined;
+        const agenda = temAgenda ? validarAgenda(corpo, agora()) : null;
+        const tecnicoId = corpo.tecnico_id === undefined || corpo.tecnico_id === null || corpo.tecnico_id === '' ? null : corpo.tecnico_id;
+        if (agenda && tecnicoId === null) throw erro(400, 'agenda_sem_tecnico', 'Para agendar, escolha o tecnico');
+        return { prioridade: corpo.prioridade ?? null, agenda, tecnicoId, descricao: texto(corpo.descricao, 2000) || null };
+    }
+
+    /**
+     * Atalhos da E4 (decisao 1 do plano: OS sempre filha de ocorrencia): cria a
+     * ocorrencia E a OS numa transacao so, com ids tirados da `chave` (+ alvo +
+     * quem pede): repetir o pedido — clique duplo, wizard reenviado — devolve as
+     * MESMAS, nunca duas. `lerAlvo(tx, podePop)` LE o alvo (o POP e conferido
+     * antes de qualquer outra regra) e devolve { contratoId, contrato, pop,
+     * servicoId?, extraOs?, gravar?(tx, os) }.
+     */
+    async function gerarComOcorrencia({ corpo, ator, alvoChave, motivo, tipoOc, descricaoPadrao, lerAlvo, opcoes = {}, naoEncontrado }) {
+        exigirChave(corpo);
+        const { podePop = () => true, acessoDe = null, popPermitidoPara = null } = opcoes;
+        const d = lerDespacho(corpo);
+        const pessoas = await lerEquipe(d.tecnicoId, corpo.auxiliares);
+        const cfg = await CFG.lerTudo(db, agora());
+        const tipo = (cfg.tipos || []).find((t) => t && t.id === tipoOc) || null;
+        const normal = { alvo: alvoChave, motivo, prioridade: d.prioridade, descricao: d.descricao, agenda: d.agenda, equipe: pessoas.map((p) => p.id) };
+        const corpoHash = hash(normal);
+        const base = `${alvoChave}|${corpo.chave}`;
+        const id = idDaChave('s', ator, base);
+        const ocId = idDaChave('o', ator, base);
+        const ref = col().doc(id);
+        const ocRef = db.collection(OC.COLECAO).doc(ocId);
+        const criadaMs = agora();
+        const criada = new Date(criadaMs).toISOString();
+        const ano = OC.anoBrt(criadaMs);
+        const contOcRef = db.collection(OC.CONTADORES).doc(String(ano));
+        const contOsRef = db.collection(OC.CONTADORES).doc(`${CONTADOR_PREFIXO}${ano}`);
+
+        const r = await db.runTransaction(async (tx) => {
+            const ja = await tx.get(ref);
+            if (ja.exists) {
+                if (!podePop(popGravado(ja.data() || {}))) throw naoEncontrado();
+                if (ja.data()?.corpo_hash !== corpoHash) throw erro(409, 'chave_reusada', 'Esta chave ja foi usada com outros dados: gere uma chave nova.');
+                return { repetido: true, dados: ja.data() };
+            }
+            const alvo = await lerAlvo(tx, podePop);
+            const contrato = alvo.contrato || {};
+            const clienteId = contrato.cliente_id === undefined || contrato.cliente_id === null ? null : String(contrato.cliente_id);
+            const cli = clienteId && ID_SEGURO.test(clienteId) ? await tx.get(db.collection('cad_clientes').doc(clienteId)) : null;
+            const contOc = await tx.get(contOcRef);
+            const contOs = await tx.get(contOsRef);
+            conferirEquipe(pessoas, alvo.pop, { acessoDe, popPermitidoPara });
+
+            const nOc = Number(contOc.exists ? contOc.data()?.ultimo ?? 0 : 0) + 1;
+            const nOs = Number(contOs.exists ? contOs.data()?.ultimo ?? 0 : 0) + 1;
+            const prioridade = d.prioridade || tipo?.prioridade_padrao || 'normal';
+            const prazo = OC.prazoDe(criada, prioridade, cfg.sla);
+            const descricao = d.descricao || descricaoPadrao;
+            const contato = { nome: cli?.exists ? (cli.data()?.nome ?? null) : null, telefone: null };
+            const ocDados = {
+                protocolo: OC.protocoloDe(ano, nOc), cliente_id: clienteId, contrato_id: alvo.contratoId,
+                tipo: tipoOc, setor: tipo?.setor_padrao ?? null, origem: ORIGEM_CADASTRO, prioridade, classificacoes: [],
+                descricao, obs_interna: null, contato, conversa_numero: null,
+                pop_id: alvo.pop?.id ?? null, pop: alvo.pop?.nome ?? null, prazo_em: prazo,
+                status: 'aberta', em_aberto: true, responsavel_id: null, responsavel_nome: null,
+                os_ids: [id], grupo_id: null, solucao: null, motivo_cancelamento: null,
+                criada_por: quem(ator), criada_em: criada, atualizada_em: criada, encerrada_em: null,
+                legado: null, versao: 1, corpo_hash: corpoHash,
+            };
+            const status = d.agenda && pessoas.length ? 'agendada' : 'aberta';
+            const dados = {
+                numero: numeroDe(ano, nOs), ocorrencia_id: ocId, protocolo: ocDados.protocolo,
+                cliente_id: clienteId, cliente_nome: contato.nome, contrato_id: alvo.contratoId, servico_id: alvo.servicoId ?? null,
+                pop_id: alvo.pop?.id ?? null, pop: alvo.pop?.nome ?? null,
+                motivo, externa: false, prioridade, prazo_em: prazo, descricao,
+                endereco: contrato.endereco_instalacao ?? null, contato,
+                ...camposEquipe(pessoas),
+                agenda: d.agenda, agenda_data: d.agenda?.data ?? null,
+                status, em_aberto: true,
+                checkin: null, checkout: null, servico_prestado: null, recebido_por: null, pendencia: null,
+                checklist: {}, fotos_total: 0, fotos_enviadas: 0, fotos_por_item: {}, fotos_dispensadas: null, fotos_falha: null,
+                diagnostico: null, motivo_cancelamento: null, legado: null, comodato_ids: [],
+                ...(alvo.extraOs || {}),
+                criada_por: quem(ator), criada_em: criada, atualizada_em: criada, concluida_em: null,
+                versao: 1, corpo_hash: corpoHash,
+            };
+            tx.set(contOcRef, { ultimo: nOc, atualizado_em: criada });
+            tx.set(contOsRef, { ultimo: nOs, atualizado_em: criada });
+            tx.set(ocRef, ocDados);
+            tx.set(ocRef.collection(OC.SUB_EVENTOS).doc(`e${criadaMs}-aberta`), { tipo: 'aberta', para: 'aberta', texto: null, por: quem(ator), em: criada });
+            tx.set(ref, dados);
+            tx.set(ref.collection(SUB_EVENTOS).doc(idEvento(criadaMs, 1, 'a-criada')), { tipo: 'criada', para: status, texto: null, por: quem(ator), em: criada });
+            if (status === 'agendada') {
+                tx.set(ref.collection(SUB_EVENTOS).doc(idEvento(criadaMs, 1, 'b-agendada')), {
+                    tipo: 'agendada', para: 'agendada', agenda: d.agenda, equipe: dados.equipe, texto: null, por: quem(ator), em: criada,
+                });
+            }
+            eventoOcorrencia(tx, ocId, id, 'gerada', `${dados.numero} gerada (${motivo})`, ator, criada);
+            if (typeof alvo.gravar === 'function') alvo.gravar(tx, { id, numero: dados.numero, quando: criada });
+            return { repetido: false, dados };
+        });
+        if (!r.repetido) avisar('os', 'ocorrencias');
         const aviso = r.repetido ? [] : await sobreposicao(id, r.dados.equipe, r.dados.agenda, { podePop });
-        return { ok: true, repetido: r.repetido, os: publico(id, r.dados, agora()), sobreposicao: aviso };
+        return {
+            ok: true, repetido: r.repetido, os: publico(id, r.dados, agora()),
+            ocorrencia: { id: r.dados.ocorrencia_id ?? null, protocolo: r.dados.protocolo ?? null }, sobreposicao: aviso,
+        };
+    }
+
+    /**
+     * Fatia E4: OS de instalacao de um contrato (o wizard A2 chama logo depois
+     * de criar o contrato `novo`; tambem serve para gerar depois). Nasce a
+     * ocorrencia "Pedido de instalacao" + a OS, ligadas ao contrato. Contrato
+     * cancelado/inativo/inviavel = 409; ja tem OS de instalacao em aberto = 409.
+     */
+    async function gerarInstalacao(contratoId, corpo = {}, ator = null, opcoes = {}) {
+        const naoEncontrado = () => erro(404, 'nao_encontrado', 'Contrato nao encontrado');
+        const cid = String(contratoId ?? '');
+        if (!ID_SEGURO.test(cid)) throw naoEncontrado();
+        return gerarComOcorrencia({
+            corpo, ator, opcoes, naoEncontrado, alvoChave: `instalacao|${cid}`, motivo: 'instalacao', tipoOc: TIPO_OC_INSTALACAO,
+            descricaoPadrao: 'Instalação do contrato novo',
+            lerAlvo: async (tx, podePop) => {
+                const k = await tx.get(db.collection('cad_contratos').doc(cid));
+                if (!k.exists) throw naoEncontrado();
+                const contrato = k.data() || {};
+                const pop = await popDe(contrato.pop_id);
+                if (!podePop(pop)) throw naoEncontrado();
+                if (STATUS_SEM_INSTALACAO.includes(contrato.status)) {
+                    throw erro(409, 'contrato_sem_instalacao', `Contrato "${contrato.status}" nao recebe instalacao`, { status: contrato.status });
+                }
+                const snap = await tx.get(col().where('contrato_id', '==', cid).limit(50));
+                const aberta = snap.docs.find((x) => x.data()?.motivo === 'instalacao' && x.data()?.em_aberto);
+                if (aberta) {
+                    throw erro(409, 'instalacao_ja_aberta', 'Este contrato ja tem OS de instalacao em aberto', { os_id: aberta.id, numero: aberta.data()?.numero ?? null });
+                }
+                const sv = contrato.criacao?.servico_id;
+                return { contratoId: cid, contrato, pop, servicoId: typeof sv === 'string' && ID_SEGURO.test(sv) ? sv : null };
+            },
+        });
+    }
+
+    /**
+     * Fatia E4: o recolhimento da A1 (o QUE) ganha a OS de retirada (QUEM e
+     * QUANDO). Nao existe segunda fila: a OS guarda `recolhimento_id` e, ao ser
+     * concluida, fecha o recolhimento (concluir, abaixo). Recolhimento fechado
+     * ou que ja tem OS em aberto = 409.
+     */
+    async function gerarRecolhimento(recolhimentoId, corpo = {}, ator = null, opcoes = {}) {
+        const naoEncontrado = () => erro(404, 'nao_encontrado', 'Recolhimento nao encontrado');
+        const rid = String(recolhimentoId ?? '');
+        if (!ID_SEGURO.test(rid)) throw naoEncontrado();
+        return gerarComOcorrencia({
+            corpo, ator, opcoes, naoEncontrado, alvoChave: `recolhimento|${rid}`, motivo: 'recolhimento', tipoOc: TIPO_OC_RECOLHIMENTO,
+            descricaoPadrao: 'Retirada de equipamento (recolhimento)',
+            lerAlvo: async (tx, podePop) => {
+                const recRef = db.collection('cad_recolhimentos').doc(rid);
+                const rr = await tx.get(recRef);
+                if (!rr.exists) throw naoEncontrado();
+                const rec = rr.data() || {};
+                const kid = rec.contrato_id === undefined || rec.contrato_id === null ? '' : String(rec.contrato_id);
+                const k = ID_SEGURO.test(kid) ? await tx.get(db.collection('cad_contratos').doc(kid)) : null;
+                const contrato = k?.exists ? k.data() || {} : null;
+                const pop = await popDe(contrato?.pop_id ?? rec.pop_id ?? null);
+                if (!podePop(pop)) throw naoEncontrado();
+                if (!contrato) throw erro(409, 'contrato_nao_encontrado', 'O contrato deste recolhimento nao existe mais');
+                if (rec.estado !== 'aberto') throw erro(409, 'recolhimento_fechado', 'Recolhimento ja concluido', { estado: rec.estado ?? null });
+                if (typeof rec.os_id === 'string' && ID_SEGURO.test(rec.os_id)) {
+                    const o = await tx.get(col().doc(rec.os_id));
+                    if (o.exists && o.data()?.em_aberto) {
+                        throw erro(409, 'recolhimento_com_os', 'Este recolhimento ja tem OS em aberto', { os_id: o.id, numero: o.data()?.numero ?? null });
+                    }
+                }
+                const ids = Array.isArray(rec.comodato_ids) ? rec.comodato_ids.filter((x) => typeof x === 'string').slice(0, 50) : [];
+                const equipamentos = Array.isArray(rec.equipamentos) ? rec.equipamentos.slice(0, 20) : [];
+                return {
+                    contratoId: kid, contrato, pop,
+                    extraOs: { recolhimento_id: rid, comodato_recolher_ids: ids, equipamentos },
+                    gravar: (t, os) => t.set(recRef, { os_id: os.id, os_numero: os.numero, os_em: os.quando }, { merge: true }),
+                };
+            },
+        });
     }
 
     /** Le a OS na transacao e confere existencia. */
@@ -590,11 +878,13 @@ function criarOs({ db, sse = null, agora = () => Date.now(), popPorId = null, ar
             if (corpo.versao !== Number(atual.versao ?? 0)) {
                 throw erro(409, 'versao', 'Alguem mudou esta OS agora. Recarregue e confira.', { atual: publico(ref.id, atual, agora()) });
             }
-            const plano = await montar(atual, { quando });
+            const plano = await montar(atual, { quando, tx, id: ref.id });
             const versao = Number(atual.versao ?? 0) + 1;
             const mudar = { ...plano.mudar, atualizada_em: quando, versao };
             if (mudar.status) mudar.em_aberto = !FINAIS.includes(mudar.status);
             tx.update(ref, mudar);
+            // Fatia E4: escrita a mais na MESMA transacao (ex.: fechar o recolhimento).
+            if (typeof plano.gravar === 'function') plano.gravar(tx);
             tx.set(ref.collection(SUB_EVENTOS).doc(idEvento(agora(), versao, plano.evento.tipo)), {
                 texto: null, ...plano.evento, por: quem(ator), em: quando,
             });
@@ -694,6 +984,9 @@ function criarOs({ db, sse = null, agora = () => Date.now(), popPorId = null, ar
         const geo = localizacao(corpo);
         const servico = texto(corpo.servico_prestado, 2000) || null;
         const recebido = recebidoPor(corpo.recebido_por);
+        // Fatia E4: comodato entregue (instalacao/troca) e devolucao do recolhimento.
+        const itensComodato = lerComodatoDoConcluir(corpo.comodato);
+        const devolver = lerDevolucao(corpo.comodato_devolvido);
         const checklists = await lerChecklists();
         const justificativa = texto(corpo.justificativa_sem_foto, 300);
         const naoConfigurado = !arm().disponivel;
@@ -701,7 +994,7 @@ function criarOs({ db, sse = null, agora = () => Date.now(), popPorId = null, ar
         const ignorados = [];
         const r = await alterar(id, corpo, ator, {
             executor: true, podeQualquer,
-            montar: async (atual, { quando }) => {
+            montar: async (atual, { quando, tx, id: osId }) => {
                 exigirTransicao(atual.status, 'concluida');
                 const itens = itensDoMotivo(checklists, atual.motivo);
                 ignorados.length = 0;
@@ -718,6 +1011,32 @@ function criarOs({ db, sse = null, agora = () => Date.now(), popPorId = null, ar
                     });
                 }
                 const fotosFaltando = semFoto ? faltandoNoChecklist(itens, respostas, atual.fotos_por_item).filter((x) => x.tipo === 'foto').map((x) => x.id) : [];
+                if (itensComodato.length && !MOTIVOS_COM_COMODATO.includes(atual.motivo)) {
+                    throw erro(400, 'comodato_fora_do_motivo', `Comodato no concluir so em OS de ${MOTIVOS_COM_COMODATO.join(' ou ')}`);
+                }
+                if (devolver !== false && !atual.recolhimento_id) throw erro(400, 'sem_recolhimento', 'comodato_devolvido so em OS gerada de um recolhimento');
+                // Recolhimento: fecha na MESMA transacao, pela regra da A1. Ja fechado
+                // por outro caminho (rota da A1, devolucao avulsa) = so registra.
+                let rec = null;
+                let recInfo = null;
+                if (atual.recolhimento_id && ID_SEGURO.test(String(atual.recolhimento_id))) {
+                    const recRef = db.collection('cad_recolhimentos').doc(String(atual.recolhimento_id));
+                    const rd = await tx.get(recRef);
+                    if (rd.exists && rd.data()?.estado === 'aberto') {
+                        try {
+                            rec = await prepararRecolhimento(db, (x) => tx.get(x), recRef, {
+                                nota: servico || `Concluido pela ${atual.numero ?? 'OS'}`, devolver, ator, quando,
+                                extra: { os_id: osId, os_numero: atual.numero ?? null },
+                            });
+                        } catch (e) {
+                            if (e && Number.isInteger(e.status) && e.corpo) throw erro(e.status, e.corpo.codigo || 'recolhimento_invalido', e.corpo.erro || 'Recolhimento invalido', e.corpo.itens ? { itens: e.corpo.itens } : {});
+                            throw e;
+                        }
+                        recInfo = { id: String(atual.recolhimento_id), estado: 'concluido', comodato_devolvidos: rec.devolvidos, ja_estava: null };
+                    } else {
+                        recInfo = { id: String(atual.recolhimento_id), estado: rd.exists ? (rd.data()?.estado ?? null) : null, comodato_devolvidos: [], ja_estava: rd.exists ? (rd.data()?.estado ?? 'desconhecido') : 'nao_existe' };
+                    }
+                }
                 return {
                     mudar: {
                         status: 'concluida', concluida_em: quando, servico_prestado: servico, recebido_por: recebido,
@@ -728,17 +1047,148 @@ function criarOs({ db, sse = null, agora = () => Date.now(), popPorId = null, ar
                             fotos_dispensadas: { itens: fotosFaltando, motivo: justificativa, causa: naoConfigurado ? 'nao_configurado' : 'falha', revisar: true, em: quando, por: quem(ator) },
                         } : {}),
                         checkout: { em: quando, ...geo, por: quem(ator) },
+                        ...(recInfo ? { recolhimento_fechado: { em: quando, estado: recInfo.estado, comodato_devolvidos: recInfo.comodato_devolvidos, ja_estava: recInfo.ja_estava } } : {}),
                     },
                     evento: {
                         tipo: 'concluida', de: atual.status, para: 'concluida', texto: servico, recebido_por: recebido, sem_gps: geo.sem_gps,
                         ...(fotosFaltando.length ? { fotos_dispensadas: fotosFaltando } : {}),
+                        ...(recInfo ? { recolhimento: recInfo } : {}),
                     },
                     ocEvento: { tipo: 'concluida', texto: `${atual.numero ?? 'OS'} concluida${servico ? `: ${servico.slice(0, 200)}` : ''}` },
+                    gravar: rec ? (t) => rec.gravar(t) : null,
+                    extra: recInfo ? { recolhimento: recInfo } : {},
                 };
             },
         });
-        const abertas = r.os.ocorrencia_id ? await abertasDaOcorrencia(r.os.ocorrencia_id) : 0;
-        return { ...r, ignorados: [...ignorados], ocorrencia: { id: r.os.ocorrencia_id ?? null, os_em_aberto: abertas, sugerir_encerrar: abertas === 0 } };
+        // Comodato da A5, DEPOIS da OS concluida (o servico da A5 tem a transacao e
+        // a chave dele). Falhou (serial em outro contrato, contrato do SGP) = a OS
+        // fica concluida e a resposta diz o que nao entrou; o painel oferece de novo.
+        const comodatoRes = itensComodato.length ? await registrarComodatoDaOs(r.os, itensComodato, ator) : [];
+        const os = comodatoRes.some((x) => x.ok) ? { ...r.os, comodato_ids: [...new Set([...(r.os.comodato_ids || []), ...comodatoRes.filter((x) => x.ok).map((x) => x.item.id)])] } : r.os;
+        const abertas = os.ocorrencia_id ? await abertasDaOcorrencia(os.ocorrencia_id) : 0;
+        return {
+            ...r, os, ignorados: [...ignorados], ocorrencia: { id: os.ocorrencia_id ?? null, os_em_aberto: abertas, sugerir_encerrar: abertas === 0 },
+            ...(itensComodato.length ? { comodato: comodatoRes } : {}),
+            ofertas: await ofertasDepois(os, comodatoRes),
+        };
+    }
+
+    /** `comodato` do concluir: lista de ate 5 { tipo, modelo?, serial?, mac?, observacao? } (regra da A5). */
+    function lerComodatoDoConcluir(v) {
+        if (v === undefined || v === null) return [];
+        if (!Array.isArray(v) || v.length > MAX_COMODATO_CONCLUIR) throw erro(400, 'comodato_invalido', `comodato: lista de ate ${MAX_COMODATO_CONCLUIR} equipamentos`);
+        const { normalizarItem } = require('../cadastro/comodato');
+        const saida = [];
+        const vistos = new Set();
+        v.forEach((x, i) => {
+            if (!x || typeof x !== 'object' || Array.isArray(x)) throw erro(400, 'comodato_invalido', `comodato[${i}]: objeto`);
+            const fora = Object.keys(x).filter((k) => !CAMPOS_COMODATO_CONCLUIR.includes(k));
+            if (fora.length) throw erro(400, 'comodato_invalido', `comodato[${i}]: campo desconhecido ${fora[0].slice(0, 40)}`);
+            const n = normalizarItem(x);
+            if (n.erros.length) throw erro(400, 'comodato_invalido', `comodato[${i}]: ${n.erros.map((e) => `${e.campo} (${e.mensagem})`).join('; ')}`, { erros: n.erros });
+            const ident = `${n.item.serial || ''}|${n.item.mac || ''}`;
+            if (vistos.has(ident)) throw erro(400, 'comodato_invalido', `comodato[${i}]: equipamento repetido`);
+            vistos.add(ident);
+            const item = {};
+            for (const k of CAMPOS_COMODATO_CONCLUIR) if (n.item[k] !== null && n.item[k] !== undefined) item[k] = n.item[k];
+            saida.push(item);
+        });
+        return saida;
+    }
+
+    /** `comodato_devolvido`: true (tudo do recolhimento), lista de ids, ou nada (false). */
+    function lerDevolucao(v) {
+        if (v === undefined || v === null || v === false) return false;
+        if (v === true) return true;
+        if (Array.isArray(v) && v.length <= 50 && v.every((x) => typeof x === 'string' && ID_SEGURO.test(x))) return v.length ? [...new Set(v)] : false;
+        throw erro(400, 'comodato_devolvido_invalido', 'comodato_devolvido: true, false ou lista de ids de comodato');
+    }
+
+    /**
+     * Registra no comodato da A5 o que o tecnico entregou nesta OS. Cada item com
+     * chave propria (os-<id>-<n>): repetir nao duplica. Auditoria com o alvo do
+     * contrato e da OS (a aba Historico da ficha mostra).
+     */
+    async function registrarComodatoDaOs(os, itens, ator) {
+        const svc = comodatoSvc();
+        const saida = [];
+        for (const [i, item] of itens.entries()) {
+            const chave = `os-${os.id}-${i}`.slice(0, 100);
+            try {
+                const x = await svc.registrar(String(os.contrato_id), { chave, ...item }, ator);
+                const { historico: _h, ...semHistorico } = x.item || {};
+                saida.push({ ok: true, repetido: Boolean(x.repetido), item: semHistorico });
+                try {
+                    await registrarAuditoria({
+                        usuario_id: ator?.id ?? null, nome: ator?.nome ?? null, metodo: 'POST',
+                        rota: '/api/atendimento/os/:id/concluir', acao: 'comodato.registrar', fase: 'escrita', resultado: 'ok',
+                        alvo: { contrato: String(os.contrato_id), comodato: x.item?.id ?? null, os_id: os.id, os_numero: os.numero ?? null },
+                        corpo: { tipo: item.tipo ?? null, serial: item.serial ?? null, mac: item.mac ?? null, modelo: item.modelo ?? null },
+                    });
+                } catch (e) { console.error('⚠️ OS (auditoria do comodato):', e?.message); }
+            } catch (e) {
+                if (e && Number.isInteger(e.status) && e.corpo) {
+                    saida.push({ ok: false, status: e.status, codigo: e.corpo.codigo || 'recusado', erro: e.corpo.erro || 'Recusado', serial: item.serial ?? null, mac: item.mac ?? null });
+                } else {
+                    console.error('⚠️ OS (registrar comodato):', e?.message);
+                    saida.push({ ok: false, status: 500, codigo: 'falhou', erro: 'Nao consegui registrar o comodato agora', serial: item.serial ?? null, mac: item.mac ?? null });
+                }
+            }
+        }
+        const novos = saida.filter((x) => x.ok).map((x) => x.item.id);
+        if (novos.length) {
+            const ref = col().doc(os.id);
+            const quandoMs = agora();
+            const quando = new Date(quandoMs).toISOString();
+            try {
+                await db.runTransaction(async (tx) => {
+                    const d = await tx.get(ref);
+                    const atuais = Array.isArray(d.data()?.comodato_ids) ? d.data().comodato_ids : [];
+                    tx.update(ref, { comodato_ids: [...new Set([...atuais, ...novos])].slice(0, 20) });
+                    tx.set(ref.collection(SUB_EVENTOS).doc(idEvento(quandoMs, Number(d.data()?.versao ?? 0), 'comodato')), {
+                        tipo: 'comodato', itens: saida.filter((x) => x.ok).map((x) => ({ id: x.item.id, tipo: x.item.tipo ?? null, serial: x.item.serial ?? null, mac: x.item.mac ?? null })),
+                        texto: null, por: quem(ator), em: quando,
+                    });
+                });
+            } catch (e) { console.error('⚠️ OS (anotar comodato):', e?.message); }
+            avisar('os');
+        }
+        return saida;
+    }
+
+    /**
+     * Depois de concluir: so OFERTA, nunca automatico (secao 5 do plano). O
+     * painel mostra os botoes; cada um chama a rota que ja existe, com a
+     * permissao dela.
+     */
+    async function ofertasDepois(os, comodatoRes = []) {
+        const ck = os.checklist && typeof os.checklist === 'object' ? os.checklist : {};
+        const registrou = comodatoRes.some((x) => x.ok);
+        const ofertas = {};
+        const pre = (tipo, serial) => (typeof serial === 'string' && serial.trim() ? { tipo, serial: serial.trim().toUpperCase().replace(/\s+/g, '').slice(0, 40) } : null);
+        if (os.motivo === 'instalacao') {
+            if (!registrou) {
+                const itens = [pre('onu', ck.serial_onu), pre('roteador', ck.roteador_entregue)].filter(Boolean);
+                if (itens.length) ofertas.registrar_comodato = { contrato_id: os.contrato_id, itens };
+            }
+            if (os.contrato_id && ID_SEGURO.test(String(os.contrato_id))) {
+                try {
+                    const k = await db.collection('cad_contratos').doc(String(os.contrato_id)).get();
+                    if (k.exists && k.data()?.status === 'novo') ofertas.ativar_contrato = { contrato_id: os.contrato_id, versao: Number(k.data()?.versao ?? 0) };
+                } catch (e) { console.error('⚠️ OS (oferta ativar):', e?.message); }
+            }
+            ofertas.boas_vindas = { contrato_id: os.contrato_id };
+        } else if (os.motivo === 'troca_equipamento') {
+            if (!registrou) {
+                const itens = [pre('onu', ck.serial_entrou)].filter(Boolean);
+                if (itens.length) ofertas.registrar_comodato = { contrato_id: os.contrato_id, itens };
+            }
+            const saiu = pre('onu', ck.serial_saiu);
+            if (saiu) ofertas.devolver_comodato = { contrato_id: os.contrato_id, serial: saiu.serial };
+        } else if (os.motivo === 'mudanca_endereco') {
+            ofertas.editar_endereco = { contrato_id: os.contrato_id };
+        }
+        return ofertas;
     }
 
     /** Tecnico: pendente (cliente ausente, falta material, outra visita). Saindo da execucao, grava o check-out. */
@@ -991,6 +1441,39 @@ function criarOs({ db, sse = null, agora = () => Date.now(), popPorId = null, ar
         }
         if (!r.repetido) avisar('os');
         return { ok: true, repetido: r.repetido, foto: visaoFoto(String(fotoId), r.foto), os: publico(ref.id, r.os, agora()), arquivo };
+    }
+
+    /**
+     * Despacho: revisa uma OS concluida com `fotos_dispensadas` (armazenamento
+     * fora do ar na conclusao). Marca `fotos_dispensadas.revisar = false` com
+     * quem/quando/nota e grava o evento `fotos_revisadas` na linha do tempo.
+     */
+    async function revisarFotos(id, corpo = {}, ator = null) {
+        if (corpo.nota !== undefined && corpo.nota !== null && typeof corpo.nota !== 'string') {
+            throw erro(400, 'nota_invalida', 'nota: texto ate 500 caracteres');
+        }
+        const nota = texto(corpo.nota, 500) || null;
+        return alterar(id, corpo, ator, {
+            montar: async (atual, { quando }) => {
+                if (!atual.fotos_dispensadas) {
+                    throw erro(409, 'sem_fotos_dispensadas', 'Esta OS nao teve fotos dispensadas');
+                }
+                if (atual.fotos_dispensadas.revisar === false) {
+                    throw erro(409, 'ja_revisada', 'Fotos dispensadas desta OS ja foram revisadas');
+                }
+                const fotosDispensadas = {
+                    ...atual.fotos_dispensadas,
+                    revisar: false,
+                    revisada_por: quem(ator),
+                    revisada_em: quando,
+                    revisada_nota: nota,
+                };
+                return {
+                    mudar: { fotos_dispensadas: fotosDispensadas },
+                    evento: { tipo: 'fotos_revisadas', texto: nota },
+                };
+            },
+        });
     }
 
     /** Despacho: cancelar (com motivo). Nao mexe em rede nem em nada fora do atendimento. */
@@ -1306,7 +1789,8 @@ function criarOs({ db, sse = null, agora = () => Date.now(), popPorId = null, ar
 
     return {
         gerar, atribuir, agendar, aCaminho, checkin, concluir, pendente, cancelar, comentar, previaAviso, registrarAviso, ver, minhas, listar, sobreposicao, tecnicos,
-        marcarChecklist, enviarFoto, fotos, removerFoto,
+        marcarChecklist, enviarFoto, fotos, removerFoto, revisarFotos,
+        gerarInstalacao, gerarRecolhimento, validarInstalacao: (corpo) => validarPedidoInstalacao(corpo, agora()),
     };
 }
 
@@ -1325,8 +1809,39 @@ async function usuariosDespacho(db) {
 }
 const limparCacheTecnicos = (db) => { if (db) cacheUsuarios.delete(db); };
 
+/**
+ * Fatia E4: o bloco `instalacao` do wizard (A2), conferido ANTES de criar o
+ * contrato (agenda invalida = 400 e nada nasce). { chave?, prioridade?, descricao?,
+ * tecnico_id?, auxiliares?, data?, janela?, hora? }. Devolve a mensagem de erro ou null.
+ */
+function validarPedidoInstalacao(corpo, agoraMs = Date.now()) {
+    if (!corpo || typeof corpo !== 'object' || Array.isArray(corpo)) return 'instalacao: objeto';
+    const conhecidos = ['prioridade', 'descricao', 'tecnico_id', 'auxiliares', 'data', 'janela', 'hora'];
+    const fora = Object.keys(corpo).find((k) => !conhecidos.includes(k));
+    if (fora) return `instalacao.${String(fora).slice(0, 40)}: campo desconhecido`;
+    if (corpo.prioridade !== undefined && corpo.prioridade !== null && !CFG.PRIORIDADES.includes(corpo.prioridade)) return `instalacao.prioridade: ${CFG.PRIORIDADES.join(' | ')}`;
+    if (corpo.descricao !== undefined && corpo.descricao !== null && typeof corpo.descricao !== 'string') return 'instalacao.descricao: texto';
+    const temAgenda = corpo.data !== undefined || corpo.janela !== undefined;
+    if (temAgenda) {
+        try { validarAgenda(corpo, agoraMs); } catch (e) { return `instalacao: ${e.corpo?.erro || 'agenda invalida'}`; }
+        if (corpo.tecnico_id === undefined || corpo.tecnico_id === null || corpo.tecnico_id === '') return 'instalacao: para agendar, escolha o tecnico';
+    } else if (corpo.hora !== undefined && corpo.hora !== null) {
+        return 'instalacao: hora exige data e janela "horario"';
+    }
+    const semTecnico = corpo.tecnico_id === undefined || corpo.tecnico_id === null || corpo.tecnico_id === '';
+    if (!semTecnico && (typeof corpo.tecnico_id !== 'string' || !ID_SEGURO.test(corpo.tecnico_id))) return 'instalacao.tecnico_id invalido';
+    if (corpo.auxiliares !== undefined && corpo.auxiliares !== null) {
+        if (!Array.isArray(corpo.auxiliares) || corpo.auxiliares.length > MAX_AUXILIARES) return `instalacao.auxiliares: lista de ate ${MAX_AUXILIARES}`;
+        if (corpo.auxiliares.length && semTecnico) return 'instalacao: auxiliar sem tecnico';
+        if (corpo.auxiliares.some((x) => typeof x !== 'string' || !ID_SEGURO.test(x))) return 'instalacao.auxiliares: ids de usuario';
+        const ids = semTecnico ? corpo.auxiliares : [corpo.tecnico_id, ...corpo.auxiliares];
+        if (new Set(ids).size !== ids.length) return 'instalacao: o mesmo usuario aparece duas vezes na equipe';
+    }
+    return null;
+}
+
 module.exports = {
-    criarOs, limparCacheTecnicos, _limparFalhaArmazenamento: () => { ultimaFalhaArmazenamento = 0; }, corpoParaAuditoria, ErroOs, ligado, ehRotaDeOs, textoDoModelo,
+    criarOs, validarPedidoInstalacao, limparCacheTecnicos, _limparFalhaArmazenamento: () => { ultimaFalhaArmazenamento = 0; }, corpoParaAuditoria, ErroOs, ligado, ehRotaDeOs, textoDoModelo,
     COLECAO, SUB_EVENTOS, SUB_ANEXOS, MAX_FOTOS, MOTIVOS, STATUS, FINAIS, TRANSICOES, JANELAS, MOTIVOS_PENDENCIA, FILTRO_DE_CONSULTA, MODELOS_AVISO,
     CONTADOR_PREFIXO, AVISOS_POR_HORA, ENVIANDO_MAX_MS, MODELO_DO_STATUS, hojeBrt, faixaDe, numeroDe, faltandoNoChecklist,
 };
