@@ -1292,10 +1292,12 @@ Nada aqui manda WhatsApp, escreve na rede ou no SGP. Toda escrita avisa o SSE co
 |---|---|---|---|
 | GET | `/api/atendimento/config` | `ocorrencia.ver` ou `ocorrencia.abrir` | — devolve `setores`, `tipos`, `classificacoes`, `origens`, `sla` (horas), `checklists` (por motivo de OS, fatia E3), `prioridades`, `versoes` |
 | PUT | `/api/atendimento/config/:tipo` | `atendimento.configurar` (só acesso total) | `{ versao, itens:[{id,nome,ativo}] }` ou, para `sla`, `{ versao, valores:{critica,alta,normal,baixa} }`, ou, para `checklists`, `{ versao, valores:{ <motivo>: [{ id, nome, tipo: marcar\|texto\|numero\|opcao\|foto, obrigatorio, ativo, opcoes?:[{id,nome}] (só em opcao, 2 a 20) }] } }` (até 30 itens por motivo; motivo que não veio fica como estava). Item não some: `ativo:false` (409 `item_removido`) |
-| GET | `/api/atendimento/ocorrencias` | `ocorrencia.ver` | `status` (ou `em_aberto`), `setor`, `prioridade`, `pop` (id, nome completo ou nome curto — ver **Nome do POP**), `responsavel_id`, `cliente_id`, `contrato_id`, `atrasadas=1`, `limite` (1–200, padrão 50), `cursor` (= `proximo` da página anterior). POP restrito vê só os POPs dele |
+| GET | `/api/atendimento/ocorrencias` | `ocorrencia.ver` | `status` (ou `em_aberto`), `setor`, `prioridade`, `pop` (id, nome completo ou nome curto — ver **Nome do POP**), `responsavel_id`, `cliente_id`, `contrato_id`, `grupo_id` (filhas de uma ocorrência de grupo), `atrasadas=1`, `limite` (1–200, padrão 50), `cursor` (= `proximo` da página anterior). POP restrito vê só os POPs dele |
 | POST | `/api/atendimento/ocorrencias` | `ocorrencia.abrir` | `{ chave, tipo, descricao, contrato_id? , cliente_id?, contato?:{nome,telefone}, origem?, setor?, prioridade?, classificacoes?, obs_interna?, conversa_numero? }` → 201 (200 `repetido` com a mesma chave). POP sai do contrato, nunca do corpo |
+| POST | `/api/atendimento/ocorrencias/grupo` | `ocorrencia.lote` | `{ chave, por?: 'pon'\|'pop', pon?, pop?, tipo? (padrão `sem_conexao`), setor?, origem? (padrão `rede`), prioridade?, classificacoes? (padrão `['queda_pon']` em PON), descricao?, obs_interna?, criar_filhas? (padrão `true`) }` → 201 (200 `repetido`) `{ ok, repetido, ocorrencia, resumo: { total_afetados, filhas_criadas, ignoradas_duplicadas }, filhas: [{ id, protocolo, contrato_id, cliente_id, login, pop_id, status }] }`. Abre 1 mãe (`eh_grupo: true`) + filhas em lote (`grupo_id: mae.id`) a partir de queda aberta na Rede (`GET /api/gestao/rede/quedas?abertas=1`), sem duplicar quem já tem ocorrência aberta do mesmo `tipo`. Teto de 300 filhas (`400 grupo_muito_grande`; `criar_filhas: false` abre só a mãe). Queda sem eventos abertos = `404 queda_nao_encontrada`; PON em mais de uma OLT = `409 pon_ambigua`; POP fora do escopo = `403 pop_negado`; chave reusada com outro corpo = `409 chave_reusada` |
 | GET | `/api/atendimento/ocorrencias/:id` | `ocorrencia.ver` | — ocorrência + `eventos` (linha do tempo, até 200) |
 | POST | `/api/atendimento/ocorrencias/:id/status` | `ocorrencia.gerenciar` | `{ versao, status, solucao? (encerrar), motivo? (cancelar) }` |
+| POST | `/api/atendimento/ocorrencias/:id/encerrar-lote` | `ocorrencia.lote` | `{ versao, solucao (ou motivo, mín. 3 chars) }` → 200 `{ ok, ocorrencia, encerradas, ja_fechadas, total_filhas }`. Encerra a ocorrência mãe e todas as filhas ainda em aberto (`em_aberto: true`) com a mesma solução; filhas já encerradas ou canceladas ficam intactas. Não é grupo = `409 nao_eh_grupo`; `versao` velha = `409 versao`; já fechada = `409 transicao_invalida`; outro POP = `404` |
 | POST | `/api/atendimento/ocorrencias/:id/responsavel` | `ocorrencia.gerenciar` | `{ versao, responsavel_id \| null }` — o novo responsável precisa de `ocorrencia.gerenciar` e do POP |
 | POST | `/api/atendimento/ocorrencias/:id/comentarios` | `ocorrencia.abrir` | `{ chave, texto }` (só acrescenta; em encerrada/cancelada vira evento `nota_interna` e não reabre) |
 | PATCH | `/api/atendimento/ocorrencias/:id` | `ocorrencia.gerenciar` | `{ versao, setor?, tipo?, classificacoes?, prioridade?, descricao?, obs_interna? }` |
@@ -1305,7 +1307,14 @@ Status: `aberta → em_atendimento → aguardando_cliente → encerrada | cancel
 criação + SLA da prioridade (padrão crítica 4 h, alta 24 h, normal 48 h, baixa 5 dias); `atrasada` vem
 calculada em cada item. POP restrito: contrato/cliente inexistente, de outro cliente ou de outro POP = o mesmo
 404 `nao_encontrado`. Migração dos chamados abertos: `node scripts/migrarChamados.js` (simula) / `--gravar`
-**só na virada da E5** (ver o plano).
+**só na virada da E5**.
+
+**Desativação das rotas antigas (`ATENDIMENTO_LEGADO_DESLIGADO`, fatia E5, #39):** nasce `false` (tudo segue
+normal). Quando `ATENDIMENTO_LEGADO_DESLIGADO=true`, respondem **410** `{ ok: false, erro, codigo: 'rota_desativada', substituta }`
+antes da porta de permissão e da auditoria (sem credencial continua 401):
+- todas as rotas de `/api/instalacoes*` e `/api/instalacoes-agendadas*` (`GET`, `POST`, `PUT`, `DELETE`);
+- escrita em `/api/chamados*` (`POST /api/chamados/:id/assumir`, `/fechar`) e `POST /api/conversas/:numero/chamado`.
+- `GET /api/chamados` continua respondendo **200** para consulta ao histórico.
 
 ## Ordens de serviço — atendimento novo (fatia E2, `routes/atendimento.js` e `routes/atendimentoAviso.js`)
 
