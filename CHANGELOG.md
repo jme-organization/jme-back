@@ -5,6 +5,8 @@ Todas as mudanças relevantes deste projeto. Formato baseado em
 
 ## [Não lançado]
 
+## [1.27.0] - 2026-12-13
+
 ### Adicionado
 
 - `GET /api/atendimento/os/:id` passa a devolver `os.sgp_contrato_id` do contrato da OS (`null` quando o contrato ainda não tem vínculo com o SGP), permitindo ações de rede dentro da OS sem exigir `clientes.ver` (#36)
