@@ -17,19 +17,26 @@ const osRede = require('./atendimento/osRede');
 const escopo = require('../middleware/permissao');
 
 const serial = (v) => String(v ?? '').trim().toUpperCase().replace(/[^0-9A-Z]/g, '');
+const sgpIdDe = (contrato) => {
+    const id = contrato?.sgp_contrato_id;
+    if (id === undefined || id === null) return null;
+    const s = String(id).trim();
+    return s || null;
+};
 
 function criarRedeOs({ db, sse = null, contratoDaCopia = sgpRede.contratoDaCopia, agora = () => Date.now() } = {}) {
-    /** O contrato da acao (id da copia do SGP ou o nosso) e o da OS? */
-    const mesmoContrato = (alvoId, os, contrato) => {
+    /** O contrato da acao (id da copia do SGP) e o da OS? Nunca casa com o nosso id cru. */
+    const mesmoContrato = (alvoId, contrato) => {
         const a = String(alvoId ?? '').trim();
-        if (!a) return false;
-        return a === String(os.contrato_id ?? '') || (contrato?.sgp_contrato_id !== undefined && contrato?.sgp_contrato_id !== null && a === String(contrato.sgp_contrato_id));
+        const sgpId = sgpIdDe(contrato);
+        if (!a || !sgpId) return false;
+        return a === sgpId;
     };
 
     /** A ONU (id + serial) e de um login do contrato da OS, pela copia do SGP? */
-    async function onuDoContrato(onu, os, contrato) {
-        const sgpId = contrato?.sgp_contrato_id ?? null;
-        if (sgpId === null || sgpId === undefined || sgpId === '') return false;
+    async function onuDoContrato(onu, contrato) {
+        const sgpId = sgpIdDe(contrato);
+        if (!sgpId) return false;
         const copia = await contratoDaCopia(db, sgpId);
         if (!copia) return false;
         return (copia.onus || []).some((o) => String(o.id) === String(onu.onuId) && serial(o.phy_addr) === serial(onu.phyAddr));
@@ -56,10 +63,13 @@ function criarRedeOs({ db, sse = null, contratoDaCopia = sgpRede.contratoDaCopia
         const podePop = (pop) => !restrito || (pop !== null && escopo.popPermitido(req, pop));
         const r = await osRede.carregar(db, osId, { ator: req.ator, podeQualquer: escopo.temPermissao(req.acesso, 'os.despachar'), podePop });
         if (r.falha) return { falha: r.falha };
+        if (!sgpIdDe(r.contrato)) {
+            return { falha: { status: 409, corpo: { ok: false, codigo: 'contrato_sem_sgp', erro: 'O contrato desta OS ainda nao tem cadastro no SGP.' } } };
+        }
         const outro = { falha: { status: 409, corpo: { ok: false, codigo: 'os_de_outro_contrato', erro: 'Esta OS e de outro contrato: a acao tem que ser no cliente da OS.' } } };
         if (alvo.onu) {
-            if (!(await onuDoContrato(alvo.onu, r.os, r.contrato))) return outro;
-        } else if (!mesmoContrato(alvo.contratoId, r.os, r.contrato)) {
+            if (!(await onuDoContrato(alvo.onu, r.contrato))) return outro;
+        } else if (!mesmoContrato(alvo.contratoId, r.contrato)) {
             return outro;
         }
         return { os: { id: r.os.id, numero: r.os.numero ?? null } };

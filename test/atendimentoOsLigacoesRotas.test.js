@@ -474,6 +474,27 @@ describe('Cenario: acao de rede dentro da OS (REDE_ACOES_ENABLED + REDE_EXIGE_OS
         assert.strictEqual(outroContrato.status, 409);
         assert.strictEqual(outroContrato.body.codigo, 'os_de_outro_contrato');
 
+        // Passar o id interno do nosso contrato (`kSgp`) em vez do `sgp_contrato_id` ('100') -> 409 os_de_outro_contrato
+        fakeOlt.onus = [];
+        const idCru = await chamar('post', '/api/fttx/autorizar', interno, {
+            serial: '48575443DDDD0001', slot: 1, pon: 1, contratoId: 'kSgp', motivo: 'onu nova', os_id: osJme,
+        });
+        assert.strictEqual(idCru.status, 409);
+        assert.strictEqual(idCru.body.codigo, 'os_de_outro_contrato');
+
+        // OS de contrato criado no wizard (sem sgp_contrato_id) -> 409 contrato_sem_sgp e nada vai ao SGP
+        await db.collection('atd_ocorrencias').doc('oSemSgp').set({
+            protocolo: '2026-000105', contrato_id: 'k1', cliente_id: 'c1', pop_id: '1', pop: 'JME',
+            status: 'aberta', em_aberto: true, prioridade: 'normal', descricao: 'Instalacao sem SGP', os_ids: [], versao: 1,
+        });
+        const osSemSgp = await abrirOs(campo, 'oSemSgp');
+        const semSgp = await chamar('post', '/api/fttx/autorizar', interno, {
+            serial: '48575443DDDD0002', slot: 1, pon: 1, contratoId: 'k1', motivo: 'onu nova', os_id: osSemSgp,
+        });
+        assert.strictEqual(semSgp.status, 409);
+        assert.strictEqual(semSgp.body.codigo, 'contrato_sem_sgp');
+        assert.strictEqual(fakeOlt.comandos.length, 0);
+
         // Conclui osJme -> OS fechada recusa com 409 os_fechada
         assert.strictEqual((await chamar('post', `/api/atendimento/os/${osJme}/concluir`, campo, { versao: 2 })).status, 200);
         const fechada = await chamar('post', '/api/fttx/operacao', campo, { comando: 'resetar', onuId: 7001, phyAddr: '48575443AAAA0001', os_id: osJme });
