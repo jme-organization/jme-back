@@ -5,6 +5,8 @@ Todas as mudanças relevantes deste projeto. Formato baseado em
 
 ## [Não lançado]
 
+## [1.28.0] - 2026-12-13
+
 ### Adicionado
 
 - Atendimento (fatia E5, atrás de `ATENDIMENTO_V2_ENABLED`): ocorrências em lote e desativação do legado (#39):
