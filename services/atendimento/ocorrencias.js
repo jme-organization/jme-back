@@ -299,6 +299,9 @@ function criarOcorrencias({ db, sse = null, agora = () => Date.now(), popPorId =
             let travaRef = null;
             let travaSnap = null;
             if (atual.eh_grupo && ehFechamento) {
+                if (atual.estado_grupo === 'montando') {
+                    throw erro(409, 'grupo_montando', 'Ocorrencia de grupo ainda esta montando as filhas; repita a abertura para completar');
+                }
                 const filhasAbertas = await tx.get(col().where('grupo_id', '==', ref.id).where('em_aberto', '==', true).limit(1));
                 if (!filhasAbertas.empty) {
                     throw erro(409, 'use_encerrar_lote', 'Ocorrencia de grupo com filhas em aberto deve ser encerrada em lote');

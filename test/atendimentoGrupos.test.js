@@ -91,7 +91,7 @@ describe('Cenario: Ocorrencia de grupo', () => {
         assert.strictEqual(r.ocorrencia.origem, 'rede');
         assert.strictEqual(r.ocorrencia.tipo, 'sem_conexao');
         assert.deepStrictEqual(r.ocorrencia.classificacoes, ['queda_pon']);
-        assert.deepStrictEqual(r.resumo, { total_afetados: 12, filhas_criadas: 12, ignoradas_duplicadas: 0 });
+        assert.deepStrictEqual(r.resumo, { total_afetados: 12, filhas_criadas: 12, ignoradas_duplicadas: 0, ignoradas: 0 });
         assert.strictEqual(r.filhas.length, 12);
 
         // Todas as 12 filhas gravadas e ligadas a mae, com protocolos contiguos.
@@ -127,7 +127,7 @@ describe('Cenario: Ocorrencia de grupo', () => {
         await oc.abrir({ chave: 'outro-motivo-k4', contrato_id: 'k4', tipo: 'cobranca', descricao: 'Boleto' }, ator);
 
         const r = await svcGrupo(db).abrirGrupo({ chave: 'grp-dedup-001', pon: '0/7/2' }, ator);
-        assert.deepStrictEqual(r.resumo, { total_afetados: 12, filhas_criadas: 10, ignoradas_duplicadas: 2 });
+        assert.deepStrictEqual(r.resumo, { total_afetados: 12, filhas_criadas: 10, ignoradas_duplicadas: 2, ignoradas: 0 });
         const contratosFilhas = new Set(r.filhas.map((f) => f.contrato_id));
         assert.strictEqual(contratosFilhas.has('k1'), false, 'k1 ja tinha aberta do mesmo motivo');
         assert.strictEqual(contratosFilhas.has('k2'), false, 'c2 ja tinha aberta do mesmo motivo');
@@ -327,7 +327,7 @@ describe('Orcamento Firestore (Spark): batch <= 500, teto 300, limit e indices',
                 const orig = b[nome];
                 b[nome] = (...args) => { ops++; return orig(...args); };
             };
-            wrap('set'); wrap('update'); wrap('delete');
+            wrap('create'); wrap('set'); wrap('update'); wrap('delete');
             const commitOrig = b.commit;
             b.commit = async () => { tamanhosBatch.push(ops); return commitOrig(); };
             return b;
@@ -502,7 +502,7 @@ describe('Revisao E5 — consistencia, retries, concorrencia, escopo e cadastro'
         assert.strictEqual(db._docs(`atd_ocorrencias/${maeId}/eventos`).length, evsMaeAntes, 'nenhum evento duplicado na mae');
     });
 
-    test('item 3: filha que mudou no meio (versao, em_aberto ou TRANSICOES) e pulada e contada em puladas', async () => {
+    test('item 3: filha que mudou no meio (versao, em_aberto ou TRANSICOES) e pulada, nao fecha mae e devolve 409 retry_lote', async () => {
         const db = bancoComQueda({ qtd: 5, pon: '0/7/2' });
         const g = svcGrupo(db);
         const aberto = await g.abrirGrupo({ chave: 'grp-puladas-1', pon: '0/7/2' }, ator);
@@ -532,18 +532,41 @@ describe('Revisao E5 — consistencia, retries, concorrencia, escopo e cadastro'
             return fn(tx);
         });
 
-        const enc = await g.encerrarEmLote(maeId, { versao: 1, solucao: 'Energia voltou no POP' }, ator);
-        assert.strictEqual(enc.ok, true);
-        assert.strictEqual(enc.encerradas, 2, 'f2 e f4 foram encerradas');
-        assert.strictEqual(enc.puladas, 3, 'f0 (versao), f1 (fechada no meio) e f3 (TRANSICOES) foram puladas');
-        assert.strictEqual(enc.ja_fechadas, 0);
-        assert.strictEqual(enc.total_filhas, 5);
+        let erroCapturado = null;
+        await assert.rejects(
+            g.encerrarEmLote(maeId, { versao: 1, solucao: 'Energia voltou no POP' }, ator),
+            (e) => {
+                erroCapturado = e;
+                return e.status === 409 && e.corpo.codigo === 'retry_lote';
+            },
+        );
+        assert.strictEqual(erroCapturado.corpo.encerradas, 2, 'f2 e f4 foram encerradas');
+        assert.strictEqual(erroCapturado.corpo.puladas, 3, 'f0 (versao), f1 (fechada no meio) e f3 (TRANSICOES) foram puladas');
+        assert.deepStrictEqual(erroCapturado.corpo.puladas_ids, [f0.id, f1.id, f3.id].sort());
+        assert.strictEqual(erroCapturado.corpo.ja_fechadas, 0);
+        assert.strictEqual(erroCapturado.corpo.total_filhas, 5);
+
+        // Mae NAO pode ter sido fechada enquanto houve puladas
+        assert.strictEqual(db._doc('atd_ocorrencias', maeId).status, 'aberta', 'mae segue aberta quando puladas > 0');
+        assert.strictEqual(db._doc('atd_ocorrencias', maeId).em_aberto, true);
+        assert.strictEqual(db._doc('atd_ocorrencias', maeId).versao, 1);
+        assert.strictEqual(db._docs(GRUPOS.TRAVAS_GRUPO).length, 1, 'trava mantida com a mae aberta');
 
         assert.strictEqual(db._doc('atd_ocorrencias', f0.id).status, 'em_atendimento', 'f0 intacta');
         assert.strictEqual(db._doc('atd_ocorrencias', f0.id).versao, 2);
         assert.strictEqual(db._doc('atd_ocorrencias', f1.id).status, 'cancelada', 'f1 intacta');
         assert.strictEqual(db._doc('atd_ocorrencias', f3.id).status, 'status_estranho', 'f3 intacta');
         assert.strictEqual(db._doc('atd_ocorrencias', f2.id).status, 'encerrada');
+
+        // Corrige status anomalo de f3 e repete encerrarEmLote -> fecha f0 e f3 e fecha a mae
+        await db.collection('atd_ocorrencias').doc(f3.id).update({ status: 'aberta' });
+        const retry = await g.encerrarEmLote(maeId, { versao: 1, solucao: 'Energia voltou no POP' }, ator);
+        assert.strictEqual(retry.ok, true);
+        assert.strictEqual(retry.encerradas, 2, 'f0 e f3 encerradas no retry');
+        assert.strictEqual(retry.ja_fechadas, 3, 'f1, f2 e f4 ja fechadas');
+        assert.strictEqual(retry.puladas, 0);
+        assert.strictEqual(retry.ocorrencia.status, 'encerrada');
+        assert.strictEqual(retry.ocorrencia.versao, 2);
     });
 
     test('item 4: usuario restrito ao POP so encerra filhas do proprio POP e conta as outras em fora_do_escopo', async () => {
@@ -600,7 +623,7 @@ describe('Revisao E5 — consistencia, retries, concorrencia, escopo e cadastro'
 
         const db = bancoComQueda({ qtd: 5, pon: '0/7/2', extras });
         const r = await svcGrupo(db).abrirGrupo({ chave: 'grp-dedup-pag1', pon: '0/7/2' }, ator);
-        assert.deepStrictEqual(r.resumo, { total_afetados: 5, filhas_criadas: 3, ignoradas_duplicadas: 2 });
+        assert.deepStrictEqual(r.resumo, { total_afetados: 5, filhas_criadas: 3, ignoradas_duplicadas: 2, ignoradas: 0 });
         const criadas = new Set(r.filhas.map((f) => f.contrato_id));
         assert.strictEqual(criadas.has('k1'), false, 'k1 deduplicado');
         assert.strictEqual(criadas.has('k2'), false, 'k2 na 2a pagina nao foi cortado pelo limit');
@@ -710,5 +733,206 @@ describe('Revisao E5 — consistencia, retries, concorrencia, escopo e cadastro'
             assert.ok(f.login === 'sem.cad1' || f.login === 'orfao.srv');
         }
         assert.strictEqual(db._doc('atd_ocorrencias', r.filhas[0].id).contrato_id, null);
+    });
+});
+
+describe('Revisao E5 (rodada 2) — montando bloqueia fechamento, create sem overwrite, retry_lote, orfaos e firestoreFalso', () => {
+    test('r2-1: mae em estado_grupo montando nao pode ser fechada (/status e encerrar-lote = 409 grupo_montando) e so completa se em_aberto', async () => {
+        const db = bancoComQueda({ qtd: 3, pon: '0/7/2' });
+        const batchOrig = db.batch.bind(db);
+        let falharBatch = true;
+        db.batch = () => {
+            const b = batchOrig();
+            const commitOrig = b.commit;
+            b.commit = async () => {
+                if (falharBatch) throw new Error('UNAVAILABLE: batch 1 falhou');
+                return commitOrig();
+            };
+            return b;
+        };
+
+        const g = svcGrupo(db);
+        const oc = svcOc(db);
+        await assert.rejects(g.abrirGrupo({ chave: 'grp-r2-mont1', pon: '0/7/2' }, ator), /batch 1 falhou/);
+
+        const [[maeId, maeDoc]] = db._docs('atd_ocorrencias').filter(([, d]) => d.eh_grupo === true);
+        assert.strictEqual(maeDoc.estado_grupo, 'montando');
+        assert.strictEqual(db._docs('atd_ocorrencias').filter(([, d]) => d.grupo_id === maeId).length, 0);
+
+        // /status (encerrar e cancelar) bloqueia com 409 grupo_montando mesmo com 0 filhas no banco
+        await assert.rejects(
+            oc.mudarStatus(maeId, { status: 'encerrada', versao: 1, solucao: 'Tentando fechar montando' }, ator),
+            (e) => e.status === 409 && e.corpo.codigo === 'grupo_montando' && /repita a abertura para completar/i.test(e.corpo.erro),
+        );
+        await assert.rejects(
+            oc.mudarStatus(maeId, { status: 'cancelada', versao: 1, motivo: 'Tentando cancelar montando' }, ator),
+            (e) => e.status === 409 && e.corpo.codigo === 'grupo_montando' && /repita a abertura para completar/i.test(e.corpo.erro),
+        );
+
+        // encerrar-lote tambem bloqueia com 409 grupo_montando
+        await assert.rejects(
+            g.encerrarEmLote(maeId, { versao: 1, solucao: 'Tentando encerrar lote montando' }, ator),
+            (e) => e.status === 409 && e.corpo.codigo === 'grupo_montando' && /repita a abertura para completar/i.test(e.corpo.erro),
+        );
+
+        // Se a mae ja NAO estiver em_aberto (ex.: fechada manualmente no banco), montarRepetido/gravarFilhasFaltantes NAO cria filhas
+        falharBatch = false;
+        await db.collection('atd_ocorrencias').doc(maeId).update({ status: 'cancelada', em_aberto: false });
+        const repFechada = await g.abrirGrupo({ chave: 'grp-r2-mont1', pon: '0/7/2' }, ator);
+        assert.strictEqual(repFechada.repetido, true);
+        assert.strictEqual(repFechada.filhas.length, 0);
+        assert.strictEqual(db._docs('atd_ocorrencias').filter(([, d]) => d.grupo_id === maeId).length, 0, 'nao cria filhas para mae fechada');
+        assert.strictEqual(db._doc('atd_ocorrencias', maeId).estado_grupo, 'montando', 'nao altera estado_grupo de mae fechada');
+    });
+
+    test('r2-2: gravarFilhasFaltantes usa create (nunca set) e ignora ALREADY_EXISTS sem sobrescrever filha ja mexida', async () => {
+        const db = bancoComQueda({ qtd: 3, pon: '0/7/2' });
+        const batchOrig = db.batch.bind(db);
+        let falharPrimeiro = true;
+        let chamadasSetBatch = 0;
+        let chamadasCreateBatch = 0;
+        db.batch = () => {
+            const b = batchOrig();
+            const setOrig = b.set;
+            const createOrig = b.create;
+            const commitOrig = b.commit;
+            b.set = (...args) => { chamadasSetBatch++; return setOrig(...args); };
+            b.create = (...args) => { chamadasCreateBatch++; return createOrig(...args); };
+            b.commit = async () => {
+                if (falharPrimeiro) {
+                    falharPrimeiro = false;
+                    throw new Error('UNAVAILABLE: queda antes de gravar filhas');
+                }
+                return commitOrig();
+            };
+            return b;
+        };
+
+        const g = svcGrupo(db);
+        await assert.rejects(g.abrirGrupo({ chave: 'grp-r2-create1', pon: '0/7/2' }, ator), /queda antes de gravar filhas/);
+        const [[maeId, maeDoc]] = db._docs('atd_ocorrencias').filter(([, d]) => d.eh_grupo === true);
+        const f0Id = maeDoc.filhas_ids[0];
+        const f1Id = maeDoc.filhas_ids[1];
+        const f2Id = maeDoc.filhas_ids[2];
+
+        // Simula corrida: f0 surge e ja e alterada DEPOIS do lerPorIds da repeticao e ANTES do batch.commit()
+        const getAllOrig = db.getAll.bind(db);
+        let injetouCorrida = false;
+        db.getAll = async (...refs) => {
+            const res = await getAllOrig(...refs);
+            if (!injetouCorrida && refs.some((r) => r.id === f0Id)) {
+                injetouCorrida = true;
+                // f0 nasce e ja e encerrada por outro processo apos lerPorIds devolver inexistente
+                await db.collection('atd_ocorrencias').doc(f0Id).set({
+                    protocolo: maeDoc._filhas_plano[0].protocolo,
+                    contrato_id: 'k1', cliente_id: 'c1', login: 'cli1',
+                    tipo: 'sem_conexao', status: 'encerrada', em_aberto: false,
+                    solucao: 'Editada antes do create', grupo_id: maeId, eh_grupo: false, versao: 2,
+                });
+            }
+            return res;
+        };
+
+        chamadasSetBatch = 0;
+        chamadasCreateBatch = 0;
+        const r = await g.abrirGrupo({ chave: 'grp-r2-create1', pon: '0/7/2' }, ator);
+        assert.strictEqual(r.ok, true);
+        assert.strictEqual(r.repetido, true);
+        assert.strictEqual(chamadasSetBatch, 0, 'nunca usa batch.set em gravarFilhasFaltantes');
+        assert.ok(chamadasCreateBatch > 0, 'usa batch.create');
+        assert.strictEqual(db._doc('atd_ocorrencias', maeId).estado_grupo, 'completo');
+
+        // f0 que ja existia e estava mexida NAO foi sobrescrita
+        const f0Banco = db._doc('atd_ocorrencias', f0Id);
+        assert.strictEqual(f0Banco.status, 'encerrada');
+        assert.strictEqual(f0Banco.solucao, 'Editada antes do create');
+        assert.strictEqual(f0Banco.versao, 2);
+
+        // f1 e f2 que faltavam foram criadas normalmente
+        assert.strictEqual(db._doc('atd_ocorrencias', f1Id).status, 'aberta');
+        assert.strictEqual(db._doc('atd_ocorrencias', f2Id).status, 'aberta');
+        assert.strictEqual(r.filhas.length, 3);
+        assert.strictEqual(r.filhas.find((f) => f.id === f0Id).status, 'encerrada');
+    });
+
+    test('r2-4: evento sem contrato, cliente nem login nao cria filha orfa e conta em ignoradas', async () => {
+        const db = criarFirestoreFalso({
+            sgp_pops: { 1: { id: 1, pop: 'JME-PE' } },
+            sessoes_agora: {
+                atual: {
+                    lido_em: '2026-12-13T14:58:00.000Z',
+                    eventos: {
+                        'cli.ok': { id: 'e1', voltou_em: null },
+                        'so.login': { id: 'e2', voltou_em: null },
+                        'sem.nada1': { id: 'e3', voltou_em: null },
+                        'sem.nada2': { id: 'e4', voltou_em: null },
+                    },
+                },
+            },
+            sessoes_eventos: {
+                e1: { login: 'cli.ok', contrato_id: 'k1', pop: 'JME-PE', pon: '0/7/2', voltou_em: null },
+                e2: { login: 'so.login', contrato_id: null, pop: 'JME-PE', pon: '0/7/2', voltou_em: null },
+                e3: { login: null, contrato_id: null, pop: 'JME-PE', pon: '0/7/2', voltou_em: null },
+                e4: { login: '   ', contrato_id: '999888', pop: 'JME-PE', pon: '0/7/2', voltou_em: null },
+            },
+            cad_contratos: { k1: { cliente_id: 'c1', pop_id: '1' } },
+            cad_clientes: { c1: { nome: 'Cliente Um' } },
+        }, { exigirLimit: true });
+
+        const g = svcGrupo(db);
+        const r = await g.abrirGrupo({ chave: 'grp-r2-orfao1', pon: '0/7/2' }, ator);
+        assert.strictEqual(r.ok, true);
+        assert.deepStrictEqual(r.resumo, {
+            total_afetados: 4,
+            filhas_criadas: 2,
+            ignoradas_duplicadas: 0,
+            ignoradas: 2,
+        });
+        assert.strictEqual(r.filhas.length, 2);
+        assert.ok(r.filhas.every((f) => f.contrato_id || f.cliente_id || f.login), 'nenhuma filha orfa');
+        const filhasBanco = db._docs('atd_ocorrencias').filter(([, d]) => d.grupo_id === r.ocorrencia.id);
+        assert.strictEqual(filhasBanco.length, 2);
+
+        // Repeticao devolve o mesmo resumo com ignoradas: 2
+        const r2 = await g.abrirGrupo({ chave: 'grp-r2-orfao1', pon: '0/7/2' }, ator);
+        assert.strictEqual(r2.repetido, true);
+        assert.deepStrictEqual(r2.resumo, r.resumo);
+    });
+
+    test('r2-5: firestoreFalso falha em leitura apos escrita na transacao, em batch > 500 ops e em create duplicado', async () => {
+        const db = criarFirestoreFalso({ itens: { a: { v: 1 } } });
+
+        // Leitura depois de escrita dentro da transacao deve falhar e nao gravar nada
+        await assert.rejects(
+            db.runTransaction(async (tx) => {
+                const refA = db.collection('itens').doc('a');
+                const refB = db.collection('itens').doc('b');
+                await tx.get(refA);
+                tx.set(refB, { v: 2 });
+                await tx.get(refA);
+            }),
+            /leitura depois de escrita/i,
+        );
+        assert.strictEqual(db._doc('itens', 'b'), undefined, 'escrita anterior nao e aplicada quando transacao falha');
+
+        // Batch com 501 operacoes falha e nao grava nada
+        const grande = db.batch();
+        for (let i = 0; i < 501; i++) grande.set(db.collection('lote').doc(`d${i}`), { i });
+        await assert.rejects(grande.commit(), /500/);
+        assert.strictEqual(db._docs('lote').length, 0);
+
+        // Batch com 500 operacoes passa
+        const limite = db.batch();
+        for (let i = 0; i < 500; i++) limite.set(db.collection('lote').doc(`d${i}`), { i });
+        await limite.commit();
+        assert.strictEqual(db._docs('lote').length, 500);
+
+        // batch.create atomico: se 1 doc ja existe, falha com ALREADY_EXISTS (code 6) sem aplicar o resto
+        const bCreate = db.batch();
+        bCreate.create(db.collection('itens').doc('novo'), { v: 10 });
+        bCreate.create(db.collection('itens').doc('a'), { v: 99 });
+        await assert.rejects(bCreate.commit(), (e) => e.code === 6 && /ALREADY_EXISTS/.test(e.message));
+        assert.strictEqual(db._doc('itens', 'a').v, 1, 'doc existente intacto');
+        assert.strictEqual(db._doc('itens', 'novo'), undefined, 'batch atomico nao grava parcialmente');
     });
 });

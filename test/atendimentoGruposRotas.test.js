@@ -126,7 +126,7 @@ describe('fluxo HTTP completo: grupo, repeticao, escopo de POP e encerrar em lot
         assert.strictEqual(r1.status, 201, JSON.stringify(r1.body));
         assert.strictEqual(r1.body.repetido, false);
         assert.strictEqual(r1.body.ocorrencia.eh_grupo, true);
-        assert.deepStrictEqual(r1.body.resumo, { total_afetados: 12, filhas_criadas: 12, ignoradas_duplicadas: 0 });
+        assert.deepStrictEqual(r1.body.resumo, { total_afetados: 12, filhas_criadas: 12, ignoradas_duplicadas: 0, ignoradas: 0 });
         maeJmeId = r1.body.ocorrencia.id;
 
         // Repeticao idempotente
@@ -215,6 +215,65 @@ describe('fluxo HTTP completo: grupo, repeticao, escopo de POP e encerrar em lot
         assert.strictEqual(enc.body.ja_fechadas, 1);
         assert.strictEqual(enc.body.total_filhas, 12);
         assert.strictEqual(db._doc('atd_ocorrencias', primeiraFilha.id).solucao, 'Ja resolvida individualmente');
+    });
+
+    test('rotas /status e /encerrar-lote devolvem 409 grupo_montando e 409 retry_lote', async () => {
+        // Simula mae em estado_grupo: 'montando' no banco
+        await db.collection('atd_ocorrencias').doc('mae_montando_rota').set({
+            protocolo: '2026-990001',
+            eh_grupo: true,
+            estado_grupo: 'montando',
+            grupo_id: null,
+            pop_id: '1',
+            pop: 'JME-PE',
+            status: 'aberta',
+            em_aberto: true,
+            versao: 1,
+        });
+        const rStatus = await chamar('post', '/api/atendimento/ocorrencias/mae_montando_rota/status', atendLote, {
+            versao: 1, status: 'encerrada', solucao: 'Tentando fechar montando',
+        });
+        assert.strictEqual(rStatus.status, 409);
+        assert.strictEqual(rStatus.body.codigo, 'grupo_montando');
+        assert.match(rStatus.body.erro, /repita a abertura para completar/i);
+
+        const rLote = await chamar('post', '/api/atendimento/ocorrencias/mae_montando_rota/encerrar-lote', atendLote, {
+            versao: 1, solucao: 'Tentando lote montando',
+        });
+        assert.strictEqual(rLote.status, 409);
+        assert.strictEqual(rLote.body.codigo, 'grupo_montando');
+        assert.match(rLote.body.erro, /repita a abertura para completar/i);
+
+        // Simula mae completa com 1 filha em status anomalo -> 409 retry_lote mantendo a mae aberta
+        await db.collection('atd_ocorrencias').doc('mae_retry_rota').set({
+            protocolo: '2026-990002',
+            eh_grupo: true,
+            estado_grupo: 'completo',
+            grupo_id: null,
+            pop_id: '1',
+            pop: 'JME-PE',
+            status: 'aberta',
+            em_aberto: true,
+            versao: 1,
+        });
+        await db.collection('atd_ocorrencias').doc('mae_retry_rota-f001').set({
+            protocolo: '2026-990003',
+            eh_grupo: false,
+            grupo_id: 'mae_retry_rota',
+            pop_id: '1',
+            pop: 'JME-PE',
+            status: 'status_estranho',
+            em_aberto: true,
+            versao: 1,
+        });
+        const rRetry = await chamar('post', '/api/atendimento/ocorrencias/mae_retry_rota/encerrar-lote', atendLote, {
+            versao: 1, solucao: 'Link restaurado',
+        });
+        assert.strictEqual(rRetry.status, 409);
+        assert.strictEqual(rRetry.body.codigo, 'retry_lote');
+        assert.strictEqual(rRetry.body.puladas, 1);
+        assert.deepStrictEqual(rRetry.body.puladas_ids, ['mae_retry_rota-f001']);
+        assert.strictEqual(db._doc('atd_ocorrencias', 'mae_retry_rota').status, 'aberta');
     });
 });
 

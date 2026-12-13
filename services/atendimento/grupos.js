@@ -68,6 +68,12 @@ function rotaLegadoBloqueada(metodo, caminho) {
 
 const idDaFilha = (maeId, indice) => `${maeId}-f${String(indice + 1).padStart(3, '0')}`;
 const variantesId = (id) => (/^\d+$/.test(id) ? [id, Number(id)] : [id]);
+const ehAlreadyExists = (e) => Boolean(e) && (
+    e.code === 6
+    || String(e.code || '').toUpperCase() === 'ALREADY_EXISTS'
+    || String(e.code || '').toLowerCase() === 'already-exists'
+    || /\bALREADY_EXISTS\b/i.test(String(e.message || ''))
+);
 const popDaOcorrencia = (dados) => {
     if (dados.pop_id !== null && dados.pop_id !== undefined) {
         return { id: String(dados.pop_id), docId: String(dados.pop_id), nome: dados.pop ?? null };
@@ -267,66 +273,97 @@ function criarGrupos({ db, sse = null, agora = () => Date.now(), popPorId = null
     };
 
     /**
-     * Grava com `set` idempotente (ids deterministicos) apenas as filhas que ainda
-     * nao existem no banco, em batches de ate 200 filhas (400 escritas <= 500), e
-     * marca a mae como `estado_grupo: 'completo'` somente apos o ultimo batch.
+     * Grava com `create` (nunca `set`, para nao sobrescrever filha ja mexida) apenas
+     * as filhas que ainda nao existem no banco, em batches de ate 200 filhas (400 escritas
+     * <= 500), e marca a mae como `estado_grupo: 'completo'` somente apos o ultimo batch.
+     * So atua se a mae estiver `em_aberto`.
      */
     async function gravarFilhasFaltantes(maeRef, maeDados, existentesMap = new Map()) {
+        if (maeDados.em_aberto !== true) return new Map();
         const plano = Array.isArray(maeDados._filhas_plano) ? maeDados._filhas_plano : [];
         const faltam = plano.filter((item) => !existentesMap.has(item.id));
         const criada = maeDados.criada_em;
         const criadaMs = Date.parse(criada) || agora();
         const novas = new Map();
 
+        const prepararFilha = (item) => {
+            const fRef = col().doc(item.id);
+            const fDados = {
+                protocolo: item.protocolo,
+                cliente_id: item.cliente_id ?? null,
+                contrato_id: item.contrato_id ?? null,
+                login: item.login ?? null,
+                tipo: maeDados.tipo,
+                setor: maeDados.setor,
+                origem: maeDados.origem,
+                prioridade: maeDados.prioridade,
+                classificacoes: maeDados.classificacoes || [],
+                descricao: maeDados.descricao,
+                obs_interna: maeDados.obs_interna ?? null,
+                contato: { nome: item.nome ?? item.login ?? null, telefone: null },
+                conversa_numero: null,
+                pop_id: item.pop_id ?? null,
+                pop: item.pop ?? null,
+                prazo_em: maeDados.prazo_em,
+                status: 'aberta',
+                em_aberto: true,
+                responsavel_id: null,
+                responsavel_nome: null,
+                os_ids: [],
+                eh_grupo: false,
+                grupo_id: maeRef.id,
+                solucao: null,
+                motivo_cancelamento: null,
+                criada_por: maeDados.criada_por,
+                criada_em: criada,
+                atualizada_em: criada,
+                encerrada_em: null,
+                legado: null,
+                versao: 1,
+            };
+            const evRef = fRef.collection(SUB_EVENTOS).doc(`e${criadaMs}-aberta`);
+            const evDados = {
+                tipo: 'aberta', para: 'aberta', texto: null, grupo_id: maeRef.id, por: maeDados.criada_por, em: criada,
+            };
+            return { item, fRef, fDados, evRef, evDados };
+        };
+
         for (let offset = 0; offset < faltam.length; offset += LOTE_BATCH) {
+            const fatia = faltam.slice(offset, offset + LOTE_BATCH).map(prepararFilha);
             const batch = db.batch();
-            const fatia = faltam.slice(offset, offset + LOTE_BATCH);
-            for (const item of fatia) {
-                const fRef = col().doc(item.id);
-                const fDados = {
-                    protocolo: item.protocolo,
-                    cliente_id: item.cliente_id ?? null,
-                    contrato_id: item.contrato_id ?? null,
-                    login: item.login ?? null,
-                    tipo: maeDados.tipo,
-                    setor: maeDados.setor,
-                    origem: maeDados.origem,
-                    prioridade: maeDados.prioridade,
-                    classificacoes: maeDados.classificacoes || [],
-                    descricao: maeDados.descricao,
-                    obs_interna: maeDados.obs_interna ?? null,
-                    contato: { nome: item.nome ?? item.login ?? null, telefone: null },
-                    conversa_numero: null,
-                    pop_id: item.pop_id ?? null,
-                    pop: item.pop ?? null,
-                    prazo_em: maeDados.prazo_em,
-                    status: 'aberta',
-                    em_aberto: true,
-                    responsavel_id: null,
-                    responsavel_nome: null,
-                    os_ids: [],
-                    eh_grupo: false,
-                    grupo_id: maeRef.id,
-                    solucao: null,
-                    motivo_cancelamento: null,
-                    criada_por: maeDados.criada_por,
-                    criada_em: criada,
-                    atualizada_em: criada,
-                    encerrada_em: null,
-                    legado: null,
-                    versao: 1,
-                };
-                batch.set(fRef, fDados);
-                batch.set(fRef.collection(SUB_EVENTOS).doc(`e${criadaMs}-aberta`), {
-                    tipo: 'aberta', para: 'aberta', texto: null, grupo_id: maeRef.id, por: maeDados.criada_por, em: criada,
-                });
-                novas.set(item.id, fDados);
+            for (const { fRef, fDados, evRef, evDados } of fatia) {
+                batch.create(fRef, fDados);
+                batch.create(evRef, evDados);
             }
-            await batch.commit();
+            try {
+                await batch.commit();
+                for (const { item, fDados } of fatia) novas.set(item.id, fDados);
+            } catch (e) {
+                if (!ehAlreadyExists(e)) throw e;
+                // Alguma filha da fatia ja existe no banco: cria uma a uma com `create`
+                // (doc + evento atomicos) e ignora ALREADY_EXISTS sem sobrescrever.
+                for (const { item, fRef, fDados, evRef, evDados } of fatia) {
+                    const mini = db.batch();
+                    mini.create(fRef, fDados);
+                    mini.create(evRef, evDados);
+                    try {
+                        await mini.commit();
+                        novas.set(item.id, fDados);
+                    } catch (itemErr) {
+                        if (!ehAlreadyExists(itemErr)) throw itemErr;
+                    }
+                }
+            }
         }
 
         if (maeDados.estado_grupo !== 'completo') {
-            await maeRef.update({ estado_grupo: 'completo', _filhas_plano: null });
+            await db.runTransaction(async (tx) => {
+                const snap = await tx.get(maeRef);
+                if (!snap.exists) return;
+                const atual = snap.data() || {};
+                if (atual.em_aberto !== true || atual.estado_grupo === 'completo') return;
+                tx.update(maeRef, { estado_grupo: 'completo', _filhas_plano: null });
+            });
         }
         return novas;
     }
@@ -394,11 +431,18 @@ function criarGrupos({ db, sse = null, agora = () => Date.now(), popPorId = null
             const filhasIdsSalvas = Array.isArray(dados.filhas_ids) ? dados.filhas_ids : [];
             const filhasMap = await lerPorIds(db, COLECAO, filhasIdsSalvas);
             let dadosFinais = dados;
-            const precisaCompletar = dados.estado_grupo === 'montando'
-                || (Array.isArray(dados._filhas_plano) && dados._filhas_plano.length > 0 && filhasMap.size < filhasIdsSalvas.length);
+            const precisaCompletar = dados.em_aberto === true && (
+                dados.estado_grupo === 'montando'
+                || (Array.isArray(dados._filhas_plano) && dados._filhas_plano.length > 0 && filhasMap.size < filhasIdsSalvas.length)
+            );
             if (precisaCompletar) {
                 const novas = await gravarFilhasFaltantes(maeRef, dados, filhasMap);
                 for (const [fid, fd] of novas) filhasMap.set(fid, fd);
+                const faltamLer = filhasIdsSalvas.filter((fid) => !filhasMap.has(fid));
+                if (faltamLer.length) {
+                    const existentesAgora = await lerPorIds(db, COLECAO, faltamLer);
+                    for (const [fid, fd] of existentesAgora) filhasMap.set(fid, fd);
+                }
                 dadosFinais = { ...dados, estado_grupo: 'completo', _filhas_plano: null };
                 avisar();
             }
@@ -412,6 +456,7 @@ function criarGrupos({ db, sse = null, agora = () => Date.now(), popPorId = null
                     total_afetados: g.total_afetados ?? 0,
                     filhas_criadas: g.filhas_criadas ?? filhas.length,
                     ignoradas_duplicadas: g.ignoradas_duplicadas ?? 0,
+                    ignoradas: g.ignoradas ?? 0,
                 },
                 filhas,
             };
@@ -521,6 +566,7 @@ function criarGrupos({ db, sse = null, agora = () => Date.now(), popPorId = null
         // Enriquece com `cad_contratos` / `cad_servicos` em lote e confere o POP de cada contrato.
         const casar = criarFilhas ? await resolverCadastro(db, unicosEvento) : null;
         const afetados = [];
+        let ignoradas = 0;
         const vistosContrato = new Set();
         const vistosLoginSemContrato = new Set();
         for (const e of unicosEvento) {
@@ -537,6 +583,13 @@ function criarGrupos({ db, sse = null, agora = () => Date.now(), popPorId = null
             const res = casar(e);
             const c = res.contrato;
             const contratoId = res.contratoId;
+            const clienteId = c?.cliente_id !== undefined && c?.cliente_id !== null && String(c.cliente_id).trim() !== ''
+                ? String(c.cliente_id).trim() : null;
+            // Evento sem contrato, cliente nem login nao cria filha orfa; conta em `ignoradas`.
+            if (!contratoId && !clienteId && !res.login) {
+                ignoradas++;
+                continue;
+            }
             if (contratoId && vistosContrato.has(contratoId)) continue;
             if (contratoId) vistosContrato.add(contratoId);
             if (!contratoId && res.login) {
@@ -552,13 +605,14 @@ function criarGrupos({ db, sse = null, agora = () => Date.now(), popPorId = null
             }
             afetados.push({
                 contrato_id: contratoId,
-                cliente_id: c?.cliente_id !== undefined && c?.cliente_id !== null ? String(c.cliente_id) : null,
+                cliente_id: clienteId,
                 login: res.login,
                 pop_id: popIdContrato ?? popFinal?.docId ?? maePop?.docId ?? null,
                 pop: popFinal?.nome ?? maePop?.nome ?? (e.pop || null),
             });
         }
 
+        const totalAfetados = afetados.length + ignoradas;
         let aCriar = [];
         let ignoradasDuplicadas = 0;
         if (criarFilhas && afetados.length) {
@@ -580,8 +634,8 @@ function criarGrupos({ db, sse = null, agora = () => Date.now(), popPorId = null
         const prazo = prazoDe(criada, prioridade, cfg.sla);
         const autor = quem(ator);
         const descricao = descricaoInformada || (porBruto === 'pon'
-            ? `Queda em massa na PON ${grupo.chave} (${afetados.length} clientes fora)`
-            : `Queda em massa no POP ${maePop?.nome || grupo.chave} (${afetados.length} clientes fora)`);
+            ? `Queda em massa na PON ${grupo.chave} (${totalAfetados} clientes fora)`
+            : `Queda em massa no POP ${maePop?.nome || grupo.chave} (${totalAfetados} clientes fora)`);
         const filhasIds = aCriar.map((_, i) => idDaFilha(maeId, i));
         const loginsAfetados = afetados.map((a) => a.login).filter(Boolean).slice(0, tetoFilhas);
         const contRef = db.collection(CONTADORES).doc(String(ano));
@@ -592,9 +646,10 @@ function criarGrupos({ db, sse = null, agora = () => Date.now(), popPorId = null
             pon: porBruto === 'pon' ? grupo.chave : null,
             pop: maePop?.nome ?? null,
             rua_provavel: grupo.rua_provavel ?? null,
-            total_afetados: afetados.length,
+            total_afetados: totalAfetados,
             filhas_criadas: aCriar.length,
             ignoradas_duplicadas: ignoradasDuplicadas,
+            ignoradas,
             logins_afetados: loginsAfetados,
         };
 
@@ -661,7 +716,13 @@ function criarGrupos({ db, sse = null, agora = () => Date.now(), popPorId = null
             });
             tx.set(maeRef.collection(SUB_EVENTOS).doc(`e${criadaMs}-aberta`), {
                 tipo: 'aberta', para: 'aberta', texto: null,
-                grupo: { por: infoGrupo.por, alvo: infoGrupo.alvo, filhas_criadas: aCriar.length, ignoradas_duplicadas: ignoradasDuplicadas },
+                grupo: {
+                    por: infoGrupo.por,
+                    alvo: infoGrupo.alvo,
+                    filhas_criadas: aCriar.length,
+                    ignoradas_duplicadas: ignoradasDuplicadas,
+                    ignoradas,
+                },
                 por: autor, em: criada,
             });
             return { repetido: false, dados: maeDados };
@@ -671,6 +732,11 @@ function criarGrupos({ db, sse = null, agora = () => Date.now(), popPorId = null
 
         // Grava as filhas em lotes de ate 200 (400 escritas <= 500) e so marca `completo` depois do ultimo batch.
         const novasMap = await gravarFilhasFaltantes(maeRef, txRes.dados);
+        const faltamLer = filhasIds.filter((fid) => !novasMap.has(fid));
+        if (faltamLer.length) {
+            const existentes = await lerPorIds(db, COLECAO, faltamLer);
+            for (const [fid, fd] of existentes) novasMap.set(fid, fd);
+        }
         const maeFinal = { ...txRes.dados, estado_grupo: 'completo', _filhas_plano: null };
         const filhasCriadas = filhasIds.filter((fid) => novasMap.has(fid)).map((fid) => resumoFilha(fid, novasMap.get(fid)));
 
@@ -680,9 +746,10 @@ function criarGrupos({ db, sse = null, agora = () => Date.now(), popPorId = null
             repetido: false,
             ocorrencia: publico(maeId, maeFinal, agora()),
             resumo: {
-                total_afetados: afetados.length,
+                total_afetados: totalAfetados,
                 filhas_criadas: filhasCriadas.length,
                 ignoradas_duplicadas: ignoradasDuplicadas,
+                ignoradas,
             },
             filhas: filhasCriadas,
         };
@@ -713,6 +780,9 @@ function criarGrupos({ db, sse = null, agora = () => Date.now(), popPorId = null
         }
         if (!maeInicial.eh_grupo) {
             throw erro(409, 'nao_eh_grupo', 'Esta ocorrencia nao e uma ocorrencia de grupo');
+        }
+        if (maeInicial.estado_grupo === 'montando') {
+            throw erro(409, 'grupo_montando', 'Ocorrencia de grupo ainda esta montando as filhas; repita a abertura para completar');
         }
 
         const maeJaEncerradaLote = maeInicial.status === 'encerrada' && maeInicial.encerrada_em_lote === true;
@@ -755,6 +825,7 @@ function criarGrupos({ db, sse = null, agora = () => Date.now(), popPorId = null
         // Fecha as filhas PRIMEIRO: transacao por filha conferindo versao, em_aberto e TRANSICOES.
         let encerradas = 0;
         let puladas = 0;
+        const puladasIds = [];
         const encerrarFilha = async (f) => {
             const versaoEsperada = Number(f.dados.versao ?? 0);
             const resultado = await db.runTransaction(async (tx) => {
@@ -779,7 +850,10 @@ function criarGrupos({ db, sse = null, agora = () => Date.now(), popPorId = null
             });
             if (resultado === 'encerrada') encerradas++;
             else if (resultado === 'fora_do_escopo') foraDoEscopo++;
-            else puladas++;
+            else {
+                puladas++;
+                puladasIds.push(f.id);
+            }
         };
 
         for (let offset = 0; offset < abertas.length; offset += LOTE_TX_ENCERRAR) {
@@ -787,6 +861,24 @@ function criarGrupos({ db, sse = null, agora = () => Date.now(), popPorId = null
             const resultados = await Promise.allSettled(fatia.map(encerrarFilha));
             const erroFatia = resultados.find((r) => r.status === 'rejected');
             if (erroFatia) throw erroFatia.reason;
+        }
+
+        // Se alguma filha foi pulada (mudou no meio), NAO fecha a mae: devolve 409 retry_lote.
+        if (puladas > 0) {
+            if (encerradas > 0) avisar();
+            throw erro(
+                409,
+                'retry_lote',
+                `${puladas} ocorrencia(s) filha(s) mudaram durante o encerramento; recarregue e tente novamente`,
+                {
+                    encerradas,
+                    ja_fechadas: jaFechadas,
+                    puladas,
+                    puladas_ids: puladasIds.sort(),
+                    fora_do_escopo: foraDoEscopo,
+                    total_filhas: encerradas + jaFechadas + puladas + foraDoEscopo,
+                },
+            );
         }
 
         // Fecha a mae POR ULTIMO; se ja estiver encerrada com lote, pula a transacao dela.
@@ -804,6 +896,9 @@ function criarGrupos({ db, sse = null, agora = () => Date.now(), popPorId = null
                 }
                 if (!atual.eh_grupo) {
                     throw erro(409, 'nao_eh_grupo', 'Esta ocorrencia nao e uma ocorrencia de grupo');
+                }
+                if (atual.estado_grupo === 'montando') {
+                    throw erro(409, 'grupo_montando', 'Ocorrencia de grupo ainda esta montando as filhas; repita a abertura para completar');
                 }
                 if (!(TRANSICOES[atual.status] || []).includes('encerrada')) {
                     throw erro(409, 'transicao_invalida', `De "${atual.status}" nao vai para "encerrada"`, {
