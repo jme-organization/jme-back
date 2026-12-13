@@ -397,6 +397,47 @@ describe('comentario e ver', () => {
         assert.strictEqual(db._doc('atd_os', os.id).status, 'cancelada');
         assert.strictEqual(db._doc('atd_os', os.id).versao, 2, 'comentario nao muda a versao');
     });
+
+    test('ver devolve sgp_contrato_id sem leitura extra quando ja gravado e le o contrato uma vez quando ausente (#36)', async () => {
+        const db = banco();
+        await db.collection('cad_contratos').doc('k1').set({ cliente_id: 'c1', pop_id: '1', sgp_contrato_id: '456', endereco_instalacao: { logradouro: 'Rua A' } });
+        const s = svc(db);
+        const { os } = await gerar(s, { tecnico_id: 'campo', data: HOJE, janela: 'manha' });
+        assert.strictEqual(os.sgp_contrato_id, '456');
+
+        let leiturasContrato = 0;
+        const colOriginal = db.collection.bind(db);
+        db.collection = (nome) => {
+            const c = colOriginal(nome);
+            if (nome !== 'cad_contratos') return c;
+            const docOriginal = c.doc.bind(c);
+            return {
+                ...c,
+                doc: (id) => {
+                    const ref = docOriginal(id);
+                    const getOriginal = ref.get.bind(ref);
+                    return { ...ref, get: (...a) => { leiturasContrato += 1; return getOriginal(...a); } };
+                },
+            };
+        };
+
+        // Ja gravado na OS: usa sem ler cad_contratos
+        const v1 = await s.ver(os.id, { ator: campo, exigirMembro: true });
+        assert.strictEqual(v1.os.sgp_contrato_id, '456');
+        assert.strictEqual(leiturasContrato, 0);
+
+        // OS antiga sem o campo gravado: le cad_contratos uma vez
+        await colOriginal('atd_os').doc(os.id).set({ ...db._doc('atd_os', os.id), sgp_contrato_id: undefined });
+        const v2 = await s.ver(os.id, { ator: campo, exigirMembro: true });
+        assert.strictEqual(v2.os.sgp_contrato_id, '456');
+        assert.strictEqual(leiturasContrato, 1);
+
+        // Contrato sem SGP (wizard): devolve null
+        await colOriginal('cad_contratos').doc('k1').set({ cliente_id: 'c1', pop_id: '1', sgp_contrato_id: null });
+        const v3 = await s.ver(os.id, { ator: campo, exigirMembro: true });
+        assert.strictEqual(v3.os.sgp_contrato_id, null);
+        assert.strictEqual(leiturasContrato, 2);
+    });
 });
 
 describe('lista', () => {
