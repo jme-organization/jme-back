@@ -79,6 +79,17 @@ function configurarHttp(app, opcoes = {}) {
         return res.status(404).json({ ok: false, erro: 'Ordens de servico desligadas (OS_ENABLED)', codigo: 'os_desligada' });
     });
 
+    // Fatia E5 (issue #39): flag ATENDIMENTO_LEGADO_DESLIGADO (padrao desligada).
+    // Ligada (true), rotas antigas de instalacao e escrita em chamados respondem
+    // 410 Gone antes da porta de permissao e da auditoria. GET /api/chamados segue.
+    const GRUPOS = require('../services/atendimento/grupos');
+    app.use((req, res, next) => {
+        if (!GRUPOS.legadoDesligado()) return next();
+        const bloqueio = GRUPOS.rotaLegadoBloqueada(req.method, req.path);
+        if (!bloqueio) return next();
+        return res.status(410).json({ ok: false, erro: bloqueio.erro, codigo: 'rota_desativada', substituta: bloqueio.substituta });
+    });
+
     // Porta de permissao (plano acesso-e-auditoria): pessoa -> permissao -> auditoria.
     // O banco vem do index.js; o teste instala o Firestore falso no config/firebase.
     const obterDb = () => opcoes.db || require('./firebase').db;

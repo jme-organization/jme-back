@@ -25,12 +25,17 @@ const popNome = require('../services/popNome');
 const { resolverAcesso } = require('../config/papeis');
 const CFG = require('../services/atendimento/config');
 const OC = require('../services/atendimento/ocorrencias');
+const GRUPOS = require('../services/atendimento/grupos');
 const OS = require('../services/atendimento/os');
+const redeLeitura = require('../services/gestao/rede');
 // Fatia E4: retrato da ONU na abertura da OS de reparo (so leitura, com prazo no servico da OS).
 const { criarDiagnosticoOs } = require('../services/osDiagnostico');
 
 module.exports = function setupAtendimentoRoutes(app, ctx) {
     const servico = () => OC.criarOcorrencias({ db: ctx.db, sse: ctx.sseService, popPorId: popRede.popPorId });
+    const grupos = () => GRUPOS.criarGrupos({
+        db: ctx.db, sse: ctx.sseService, popPorId: popRede.popPorId, listarQuedas: redeLeitura.listarQuedas,
+    });
 
     app.use('/api/atendimento', (req, res, next) => {
         if (OC.ligado()) return next();
@@ -85,7 +90,7 @@ module.exports = function setupAtendimentoRoutes(app, ctx) {
             const q = req.query || {};
             const filtros = {
                 status: q.status, setor: q.setor, prioridade: q.prioridade, responsavel_id: q.responsavel_id,
-                cliente_id: q.cliente_id, contrato_id: q.contrato_id, atrasadas: q.atrasadas, cursor: q.cursor,
+                cliente_id: q.cliente_id, contrato_id: q.contrato_id, grupo_id: q.grupo_id, atrasadas: q.atrasadas, cursor: q.cursor,
                 limite: q.limite === undefined ? undefined : Number(q.limite),
             };
             for (const [k, v] of Object.entries(filtros)) if (Array.isArray(v) || (v !== undefined && typeof v === 'object')) return res.status(400).json({ ok: false, erro: `${k} invalido`, codigo: 'filtro_invalido' });
@@ -112,6 +117,25 @@ module.exports = function setupAtendimentoRoutes(app, ctx) {
         } catch (e) { tratar(res, e, 'atendimento-abrir'); }
     });
 
+    // Fatia E5 (issue #39): ocorrencia de grupo (mae + filhas em lote) a partir de queda aberta na Rede.
+    // Registrada antes de /ocorrencias/:id para nao colidir com o parametro.
+    app.post('/api/atendimento/ocorrencias/grupo', async (req, res) => {
+        try {
+            const restrito = escopo.filtroDePop(req) !== null;
+            const pops = restrito ? await popsDaCopia(req) : null;
+            const podePop = (pop) => !restrito || (pop !== null && escopo.popPermitido(req, pop, pops));
+            const r = await grupos().abrirGrupo(req.body || {}, req.ator, { podePop, restrito });
+            req.alvoAuditoria = {
+                ocorrencia: r.ocorrencia?.id ?? null,
+                protocolo: r.ocorrencia?.protocolo ?? null,
+                pop: r.ocorrencia?.pop ?? null,
+                grupo_por: r.ocorrencia?.grupo?.por ?? null,
+                grupo_alvo: r.ocorrencia?.grupo?.alvo ?? null,
+            };
+            res.status(r.repetido ? 200 : 201).json(r);
+        } catch (e) { tratar(res, e, 'atendimento-grupo-abrir'); }
+    });
+
     app.get('/api/atendimento/ocorrencias/:id', async (req, res) => {
         try { res.json(await servico().ver(req.params.id)); }
         catch (e) { tratar(res, e, 'atendimento-ver'); }
@@ -123,6 +147,14 @@ module.exports = function setupAtendimentoRoutes(app, ctx) {
             req.alvoAuditoria = alvoDe(r.ocorrencia);
             res.json(r);
         } catch (e) { tratar(res, e, 'atendimento-status'); }
+    });
+
+    app.post('/api/atendimento/ocorrencias/:id/encerrar-lote', async (req, res) => {
+        try {
+            const r = await grupos().encerrarEmLote(req.params.id, req.body || {}, req.ator);
+            req.alvoAuditoria = { ...alvoDe(r.ocorrencia), encerradas: r.encerradas };
+            res.json(r);
+        } catch (e) { tratar(res, e, 'atendimento-encerrar-lote'); }
     });
 
     app.post('/api/atendimento/ocorrencias/:id/responsavel', async (req, res) => {

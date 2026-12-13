@@ -553,8 +553,11 @@ const TABELA = [
     ['GET', ['/api/atendimento/ocorrencias'], 'ocorrencia.ver'],
     // Abrir: o POP sai do contrato lido no servico (fora do acesso = 404, sem POP e restrito = 403).
     ['POST', ['/api/atendimento/ocorrencias'], 'ocorrencia.abrir', { validar: corpoDeAtendimento({ chave: true }), corpoAuditoria: corpoAtd('abrir') }],
+    // Fatia E5 (issue #39): ocorrencia de grupo (queda em massa) e encerramento em lote.
+    ['POST', ['/api/atendimento/ocorrencias/grupo'], 'ocorrencia.lote', { validar: corpoDeAtendimento({ chave: true }), corpoAuditoria: corpoAtd('grupo') }],
     ['GET', ['/api/atendimento/ocorrencias/:id'], 'ocorrencia.ver', { popRede: 'atd_ocorrencia' }],
     ['POST', ['/api/atendimento/ocorrencias/:id/status'], 'ocorrencia.gerenciar', { ...ATD_OCORRENCIA, validar: corpoDeAtendimento({ versao: true }), corpoAuditoria: corpoAtd('status') }],
+    ['POST', ['/api/atendimento/ocorrencias/:id/encerrar-lote'], 'ocorrencia.lote', { ...ATD_OCORRENCIA, validar: corpoDeAtendimento({ versao: true }), corpoAuditoria: corpoAtd('encerrar_lote') }],
     ['POST', ['/api/atendimento/ocorrencias/:id/responsavel'], 'ocorrencia.gerenciar', { ...ATD_OCORRENCIA, validar: corpoDeAtendimento({ versao: true }), corpoAuditoria: corpoAtd('responsavel') }],
     ['POST', ['/api/atendimento/ocorrencias/:id/comentarios'], 'ocorrencia.abrir', { ...ATD_OCORRENCIA, validar: corpoDeAtendimento({ chave: true }), corpoAuditoria: corpoAtd('comentario') }],
     ['PATCH', ['/api/atendimento/ocorrencias/:id'], 'ocorrencia.gerenciar', { ...ATD_OCORRENCIA, validar: corpoDeAtendimento({ versao: true }), corpoAuditoria: corpoAtd('classificar') }],
