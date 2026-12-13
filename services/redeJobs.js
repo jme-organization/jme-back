@@ -83,15 +83,15 @@ const horaBrt = (valor) => {
 // Campos gravados: nenhum segredo (senha PPPoE nunca passa por aqui).
 const CAMPOS = ['id', 'tipo', 'chave', 'hash', 'estado', 'contratoId', 'login', 'pop', 'servicoId', 'motivo', 'httpStatus', 'respostaSgp',
     'criadoEm', 'enviadoEm', 'terminadoEm', 'duracaoMs', 'mensagem', 'resultado', 'antes', 'depois',
-    'ip', 'sessao', 'usuario_id', 'usuario_nome',
-    // Fatia E4: a OS de onde a acao saiu (null = da ficha).
-    'os_id'];
+    'ip', 'sessao', 'usuario_id', 'usuario_nome'];
 
 async function gravar(job) {
     if (!db) return;
     try {
         const doc = {};
         for (const k of CAMPOS) doc[k] = job[k] ?? null;
+        // Fatia E4: a OS de onde a acao saiu (so incluido quando ha OS).
+        if (job.os_id) doc.os_id = job.os_id;
         await db.collection(COLECAO).doc(job.id).set(doc, { merge: true });
     } catch (e) {
         console.error('⚠️ REDE: falhou gravando job no Firestore:', e?.message || e);
@@ -112,7 +112,11 @@ async function transicao(job, estado, extra = {}) {
 function publico(job) {
     if (!job) return null;
     const { id, tipo, estado, contratoId, login, pop, motivo, criadoEm, terminadoEm, duracaoMs, mensagem, resultado, antes, depois, usuario_nome, os_id: osId } = job;
-    return { id, tipo, estado, contratoId, login, pop, motivo, criadoEm, terminadoEm, duracaoMs, mensagem, resultado: resultado ?? null, antes: antes ?? null, depois: depois ?? null, usuario_nome: usuario_nome ?? null, os_id: osId ?? null };
+    return {
+        id, tipo, estado, contratoId, login, pop, motivo, criadoEm, terminadoEm, duracaoMs, mensagem,
+        resultado: resultado ?? null, antes: antes ?? null, depois: depois ?? null, usuario_nome: usuario_nome ?? null,
+        ...(osId ? { os_id: osId } : {}),
+    };
 }
 
 /**
@@ -196,7 +200,8 @@ async function criar(tipo, campos, executar) {
  */
 function derrubar({ contratoId, login, pop = null, motivo = null, sessaoAntes, chave, ip = null, sessao = null, usuario_id = null, usuario_nome = null, os_id = null }) {
     return criar('derrubar', {
-        contratoId, login, pop, motivo, chave, ip, sessao, usuario_id, usuario_nome, os_id,
+        contratoId, login, pop, motivo, chave, ip, sessao, usuario_id, usuario_nome,
+        ...(os_id ? { os_id } : {}),
         hash: hashDoPedido('derrubar', { contratoId, login }),
         antes: sessaoAntes ? { sessao: sessaoAntes } : null,
     }, executarDerrubar);
@@ -261,7 +266,8 @@ async function confirmarQueda(job) {
  */
 function trocarMac({ contratoId, login, pop = null, motivo, servicoAntes, macNovo, derrubarDepois = true, chave, ip = null, sessao = null, usuario_id = null, usuario_nome = null, os_id = null }) {
     return criar('mac', {
-        contratoId, login, pop, motivo, chave, ip, sessao, usuario_id, usuario_nome, os_id,
+        contratoId, login, pop, motivo, chave, ip, sessao, usuario_id, usuario_nome,
+        ...(os_id ? { os_id } : {}),
         hash: hashDoPedido('mac', { contratoId, login, macNovo, derrubarDepois }),
         servicoId: servicoAntes?.id ?? null,
         antes: { servico: servicoAntes || null },

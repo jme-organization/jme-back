@@ -254,19 +254,22 @@ describe('paridade com OS_ENABLED desligada', () => {
         const s = await chamar('get', '/api/rede/servico/100', interno);
         assert.strictEqual(s.status, 200, JSON.stringify(s.body));
         assert.strictEqual(s.body.exige_os, undefined);
-        // Reset ONU passa sem os_id (e com os_id inexistente tambem ignora)
+        // Reset ONU passa sem os_id (e com os_id inexistente tambem ignora; chave os_id omitida como na develop)
         const rst = await chamar('post', '/api/fttx/operacao', interno, { comando: 'resetar', onuId: 7003, phyAddr: '48575443AAAA0003', os_id: 'inexistente' });
         assert.strictEqual(rst.status, 202, JSON.stringify(rst.body));
-        assert.strictEqual(rst.body.job.os_id, null);
+        assert.strictEqual(Object.hasOwn(rst.body.job, 'os_id'), false);
         // Trocar MAC passa sem os_id
         const mac = await chamar('post', '/api/rede/servico/mac', interno, { contratoId: '103', login: 'cli.par', mac: '02:11:22:33:44:55', confirmacao: '4455', motivo: 'troca paridade' });
         assert.strictEqual(mac.status, 202, JSON.stringify(mac.body));
-        assert.strictEqual(mac.body.job.os_id, null);
+        assert.strictEqual(Object.hasOwn(mac.body.job, 'os_id'), false);
         // Derrubar sessao passa sem os_id
         const der = await chamar('post', '/api/rede/sessao/derrubar', interno, { contratoId: '103', login: 'cli.par', motivo: 'paridade' });
         assert.strictEqual(der.status, 202, JSON.stringify(der.body));
-        assert.strictEqual(der.body.job.os_id, null);
+        assert.strictEqual(Object.hasOwn(der.body.job, 'os_id'), false);
         await esperarJobs();
+        assert.strictEqual(Object.hasOwn(db._doc('log_fttx', rst.body.job.id), 'os_id'), false);
+        assert.strictEqual(Object.hasOwn(db._doc('log_rede', mac.body.job.id), 'os_id'), false);
+        assert.strictEqual(Object.hasOwn(db._doc('log_rede', der.body.job.id), 'os_id'), false);
     });
 });
 
@@ -425,7 +428,7 @@ describe('Cenario: acao de rede dentro da OS (REDE_ACOES_ENABLED + REDE_EXIGE_OS
         // Derrubar sessao nunca exige OS; dono (acesso total) nunca exige OS
         const derLivre = await chamar('post', '/api/rede/sessao/derrubar', campo, { contratoId: '100', login: 'cli.jme', motivo: 'sem internet' });
         assert.strictEqual(derLivre.status, 202, JSON.stringify(derLivre.body));
-        assert.strictEqual(derLivre.body.job.os_id, null);
+        assert.strictEqual(Object.hasOwn(derLivre.body.job, 'os_id'), false);
         await esperarJobs();
         guarda._reiniciar();
 

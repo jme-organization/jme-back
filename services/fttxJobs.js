@@ -110,8 +110,8 @@ async function gravar(job) {
             // impressao do pedido, para o retry depois de um restart achar o job.
             chave: job.chave ?? null,
             hash: job.hash ?? null,
-            // Fatia E4: a OS de onde a acao saiu (null = da tela de ONUs/ficha).
-            os_id: job.os_id ?? null,
+            // Fatia E4: a OS de onde a acao saiu (so incluido quando ha OS).
+            ...(job.os_id ? { os_id: job.os_id } : {}),
         }, { merge: true });
     } catch (e) {
         console.error('⚠️ FTTX: falhou gravando job no Firestore:', e?.message || e);
@@ -132,7 +132,11 @@ async function transicao(job, estado, extra = {}) {
 function publico(job) {
     if (!job) return null;
     const { id, comando, estado, onuId, phyAddr, login, criadoEm, terminadoEm, duracaoMs, mensagem, motivo, os_id: osId } = job;
-    return { id, comando, estado, onuId, phyAddr, login, criadoEm, terminadoEm, duracaoMs, mensagem, motivo: motivo ?? null, os_id: osId ?? null };
+    return {
+        id, comando, estado, onuId, phyAddr, login, criadoEm, terminadoEm, duracaoMs, mensagem,
+        motivo: motivo ?? null,
+        ...(osId ? { os_id: osId } : {}),
+    };
 }
 
 /** Job ativo pra esta ONU e este comando, se houver. */
@@ -201,7 +205,7 @@ async function existentePorChave(usuarioId, chave, hash) {
             .sort((a, b) => String(b.criadoEm).localeCompare(String(a.criadoEm)))[0];
         if (!d) return null;
         if (hash && d.hash && d.hash !== hash) return { erro: 'chave_reutilizada' };
-        return { job: { id: d.id, comando: d.comando, estado: d.estado, onuId: d.onuId, phyAddr: d.phyAddr, login: d.login, criadoEm: d.criadoEm, terminadoEm: d.terminadoEm ?? null, duracaoMs: d.duracaoMs ?? null, mensagem: d.mensagem ?? null, motivo: d.motivo ?? null } };
+        return { job: { id: d.id, comando: d.comando, estado: d.estado, onuId: d.onuId, phyAddr: d.phyAddr, login: d.login, criadoEm: d.criadoEm, terminadoEm: d.terminadoEm ?? null, duracaoMs: d.duracaoMs ?? null, mensagem: d.mensagem ?? null, motivo: d.motivo ?? null, ...(d.os_id ? { os_id: d.os_id } : {}) } };
     } catch (e) {
         console.error('⚠️ FTTX: falhou procurando a chave no Firestore:', e?.message || e);
         return { erro: 'conferencia_indisponivel' };
@@ -262,7 +266,7 @@ async function enfileirar({ comando, onuId, phyAddr, chave, ip, sessao, usuario_
     if (achado.erro === 'nao_encontrada') {
         // Pro deauth isso ja e o desfecho: nao ha o que desautorizar.
         if (spec.confirmaSumindo) {
-            const job = novoJob({ comando, onuId, phyAddr, ip, sessao, usuario_id, usuario_nome, motivo, pop, chave, hash, os_id });
+            const job = novoJob({ comando, onuId, phyAddr, ip, sessao, usuario_id, usuario_nome, motivo, pop, chave, hash, ...(os_id ? { os_id } : {}) });
             await transicao(job, 'ja_ausente', { mensagem: 'A ONU ja nao estava na OLT antes do comando' });
             return { job: publico(job) };
         }
@@ -272,7 +276,7 @@ async function enfileirar({ comando, onuId, phyAddr, chave, ip, sessao, usuario_
 
     const onu = achado.onu;
     const job = novoJob({
-        comando, onuId, phyAddr, ip, sessao, usuario_id, usuario_nome, motivo, pop, chave, hash, os_id,
+        comando, onuId, phyAddr, ip, sessao, usuario_id, usuario_nome, motivo, pop, chave, hash, ...(os_id ? { os_id } : {}),
         slot: onu.slot, pon: onu.pon, login: onu.login || null,
     });
     if (chave) porChave.set(chave, job.id);
@@ -325,7 +329,7 @@ async function autorizar({ serial, slot, pon, modo, descricao, contratoId, pppoe
         return { erro: 'ja_autorizada' };
     }
 
-    const job = novoJob({ comando: 'autorizar', onuId: null, phyAddr: alvo, slot, pon, login: pppoeLogin || null, ip, sessao, usuario_id, usuario_nome, motivo, pop, chave, hash, os_id });
+    const job = novoJob({ comando: 'autorizar', onuId: null, phyAddr: alvo, slot, pon, login: pppoeLogin || null, ip, sessao, usuario_id, usuario_nome, motivo, pop, chave, hash, ...(os_id ? { os_id } : {}) });
     if (chave) porChave.set(chave, job.id);
     await transicao(job, 'aceito');
 
@@ -508,6 +512,7 @@ async function consultar(id, { usuario_id } = {}) {
             id: d.id, comando: d.comando, estado: d.estado, onuId: d.onuId,
             phyAddr: d.phyAddr, login: d.login, criadoEm: d.criadoEm,
             terminadoEm: d.terminadoEm, duracaoMs: d.duracaoMs, mensagem: d.mensagem,
+            ...(d.os_id ? { os_id: d.os_id } : {}),
         };
     } catch (e) {
         console.error('⚠️ FTTX: falhou lendo job do Firestore:', e?.message || e);
