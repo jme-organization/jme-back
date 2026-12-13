@@ -30,6 +30,8 @@ const MAX_HISTORICO = 30;
 
 const ehObj = (v) => v && typeof v === 'object' && !Array.isArray(v);
 const texto = (v, max) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : null);
+const BRT_MS = 3 * 60 * 60 * 1000;
+const diaBrt = (v) => new Date((typeof v === 'number' ? v : Date.parse(v)) - BRT_MS).toISOString().slice(0, 10);
 
 function normalizarItem(b) {
     const erros = [];
@@ -104,7 +106,7 @@ async function prepararDevolucaoDoRecolhimento(db, ler, rec, recId, { ator, quan
         gravar: (tx) => {
             for (const i of itens) {
                 tx.update(i.ref, {
-                    estado: 'devolvido', devolvido_em: quando.slice(0, 10), versao: (Number(i.dados.versao) || 0) + 1, atualizado_em: quando,
+                    estado: 'devolvido', devolvido_em: diaBrt(quando), versao: (Number(i.dados.versao) || 0) + 1, atualizado_em: quando,
                     historico: comEvento(i.dados, evento('devolvido', ator, quando, { recolhimento_id: recId })),
                 });
             }
@@ -154,7 +156,7 @@ function criarComodato({ db, agora = () => Date.now() } = {}) {
                 const ref = col(M.COLECOES.comodato).doc(id);
                 const dados = {
                     ...n.item, contrato_id: String(contratoId), cliente_id: c.cliente_id ?? null, pop_id: c.pop_id ?? null,
-                    data_entrega: n.item.data_entrega || quando.slice(0, 10), estado: 'com_cliente', versao: 1,
+                    data_entrega: n.item.data_entrega || diaBrt(quando), estado: 'com_cliente', versao: 1,
                     historico: [evento('entregue', ator, quando)], criado_em: quando, atualizado_em: quando,
                 };
                 return {
@@ -224,7 +226,7 @@ function criarComodato({ db, agora = () => Date.now() } = {}) {
                 const rec = await ler(refRec);
                 const fecharRec = rec.exists && rec.data()?.estado === 'aberto';
                 const versao = (Number(atual.versao) || 0) + 1;
-                const quandoDia = n.dev.data || quando.slice(0, 10);
+                const quandoDia = n.dev.data || diaBrt(quando);
                 const mudanca = {
                     estado: n.dev.estado, versao, atualizado_em: quando,
                     ...(n.dev.estado === 'devolvido' ? { devolvido_em: quandoDia } : { perdido_em: quandoDia }),

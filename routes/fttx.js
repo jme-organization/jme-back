@@ -25,6 +25,7 @@ const escopo = require('../middleware/permissao');
 const popRede = require('../services/popRede');
 const guarda = require('../services/redeGuarda');
 const disjuntor = require('../services/disjuntorRede');
+const { criarRedeOs } = require('../services/redeOs');
 
 // Recusa de operacao -> resposta HTTP. Cada uma diz o que fazer, porque "erro"
 // numa tela de onde se derruba cliente nao ajuda ninguem.
@@ -125,6 +126,8 @@ module.exports = function setupRotasFttx(app, ctx) {
     const { db: firebaseDb, sseService } = ctx;
     fttxJobs.usarDb(firebaseDb);
     fttxJobs.usarSse(sseService);
+    // Fatia E4: acao de dentro da OS (`os_id`) e o limite `exige_os`.
+    const redeOs = criarRedeOs({ db: firebaseDb, sse: sseService });
 
     // ONU de outro POP responde 404, como se nao existisse.
     async function onuForaDoPop(req, id, phyAddr) {
@@ -355,6 +358,8 @@ module.exports = function setupRotasFttx(app, ctx) {
             };
             const barrado = await guarda.barrar(req, { ...travasOnu(), popDe: popDaOnu });
             if (barrado) return res.status(barrado.status).json(barrado.corpo);
+            const vinculo = await redeOs.preparar(req, comando === 'resetar' ? 'rede.reset_onu' : 'rede.desautorizar_onu', { onu: { onuId, phyAddr } });
+            if (vinculo.falha) return res.status(vinculo.falha.status).json(vinculo.falha.corpo);
 
             const chaveReset = `reset:onu:${onuId}`;
             const { max, janelaMs } = guarda.RECARGAS.resetOnu;
@@ -404,6 +409,7 @@ module.exports = function setupRotasFttx(app, ctx) {
                     usuario_nome: req.ator?.nome || null,
                     motivo: m.motivo,
                     pop: req.popAlvo || null,
+                    os_id: vinculo.os?.id ?? null,
                 });
 
                 if (r.erro) {
@@ -411,6 +417,7 @@ module.exports = function setupRotasFttx(app, ctx) {
                     return res.status(status).json({ ok: false, erro: msg, job: r.job || null });
                 }
                 if (!r.reaproveitado) firmado = true;
+                await redeOs.anotar(vinculo.os, r.job, { acao: comando === 'resetar' ? 'reset_onu' : comando, origem: 'fttx', alvo: { onu: String(onuId), serial: String(phyAddr).trim().toUpperCase() }, ator: req.ator });
 
                 if (sseService) sseService.notificar('fttx');
                 return res.status(202).json({ ok: true, job: r.job, reaproveitado: Boolean(r.reaproveitado) });
@@ -467,6 +474,8 @@ module.exports = function setupRotasFttx(app, ctx) {
             };
             const barrado = await guarda.barrar(req, { ...travasOnu(), popDe: popDaPon });
             if (barrado) return res.status(barrado.status).json(barrado.corpo);
+            const vinculo = await redeOs.preparar(req, 'rede.autorizar_onu', { contratoId, login: pppoeLogin });
+            if (vinculo.falha) return res.status(vinculo.falha.status).json(vinculo.falha.corpo);
 
             const dj = disjuntor.reservar({ acao: 'fttx autorizar', quem: req.ator?.nome || null, pop: req.popAlvo || null },
                 { acessoTotal: guarda.acessoTotal(req), bloqueia: disjuntorBarraOnu() });
@@ -486,6 +495,7 @@ module.exports = function setupRotasFttx(app, ctx) {
                     usuario_nome: req.ator?.nome || null,
                     motivo: m.motivo,
                     pop: req.popAlvo || null,
+                    os_id: vinculo.os?.id ?? null,
                 });
 
                 if (r.erro) {
@@ -493,6 +503,7 @@ module.exports = function setupRotasFttx(app, ctx) {
                     return res.status(status).json({ ok: false, erro: msg, job: r.job || null });
                 }
                 if (!r.reaproveitado) firmado = true;
+                await redeOs.anotar(vinculo.os, r.job, { acao: 'autorizar_onu', origem: 'fttx', alvo: { serial: String(serial).trim().toUpperCase(), contrato: contratoId ?? null }, ator: req.ator });
 
                 if (sseService) sseService.notificar('fttx');
                 return res.status(202).json({ ok: true, job: r.job, reaproveitado: Boolean(r.reaproveitado) });

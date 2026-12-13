@@ -23,6 +23,8 @@ const redeJobs = require('../services/redeJobs');
 const disjuntor = require('../services/disjuntorRede');
 const escopo = require('../middleware/permissao');
 const popRede = require('../services/popRede');
+const OS = require('../services/atendimento/os');
+const OC = require('../services/atendimento/ocorrencias');
 
 module.exports = function setupCadastroRoutes(app, ctx) {
     const db = () => ctx.db;
@@ -115,6 +117,48 @@ module.exports = function setupCadastroRoutes(app, ctx) {
         return tratar(res, e, contexto);
     };
 
+    /**
+     * Fatia E4: "agendar instalacao" no wizard (`instalacao`: true ou { prioridade?,
+     * descricao?, tecnico_id?, auxiliares?, data?, janela?, hora? }). Com OS_ENABLED
+     * desligada o campo e IGNORADO (o wizard responde como sempre). Ligada, o pedido
+     * e conferido ANTES de criar o contrato (formato, permissao `os.despachar`,
+     * atendimento ligado): recusa aqui = nada nasce.
+     * Devolve null (sem pedido), { corpo } ou { status, corpo } (recusa).
+     */
+    function pedidoDeInstalacao(req) {
+        const v = req.body?.instalacao;
+        if (v === undefined || v === null || v === false || !OS.ligado()) return null;
+        const corpo = v === true ? {} : v;
+        const msg = OS.validarPedidoInstalacao(corpo);
+        if (msg) return { status: 400, corpo: { ok: false, erro: msg, codigo: 'instalacao_invalida' } };
+        if (!OC.ligado()) return { status: 503, corpo: { ok: false, erro: 'Atendimento novo desligado (ATENDIMENTO_V2_ENABLED): a OS de instalacao nao tem onde nascer', codigo: 'atendimento_desligado' } };
+        if (!escopo.temPermissao(req.acesso, 'os.despachar')) return { status: 403, corpo: { ok: false, erro: 'Gerar OS de instalacao pede os.despachar: cadastre sem agendar e peca a quem despacha', codigo: 'instalacao_sem_permissao' } };
+        return { corpo };
+    }
+    /**
+     * Depois de o wizard criar (ou repetir) o contrato: ocorrencia + OS de
+     * instalacao, com chave TIRADA da chave do wizard — reenviar o wizard devolve
+     * a MESMA OS. Falha aqui nao desfaz o cadastro: a resposta diz o motivo e o
+     * painel gera depois (POST /api/atendimento/contratos/:id/instalacao).
+     */
+    async function instalacaoDoWizard(req, r, corpo) {
+        try {
+            const { resolverAcesso } = require('../config/papeis');
+            const pops = await escopo.carregarPopsConhecidos(ctx.db, req);
+            const restrito = escopo.filtroDePop(req) !== null;
+            const s = OS.criarOs({ db: ctx.db, sse: ctx.sseService, popPorId: popRede.popPorId });
+            const x = await s.gerarInstalacao(r.contrato_id, { ...corpo, chave: `w:${String(req.body.chave)}`.slice(0, 100) }, req.ator, {
+                podePop: (pop) => !restrito || (pop !== null && escopo.popPermitido(req, pop)),
+                acessoDe: resolverAcesso, popPermitidoPara: (acesso, pop) => escopo.popPermitido({ acesso }, pop, pops),
+            });
+            return { ok: true, repetido: x.repetido, os: { id: x.os.id, numero: x.os.numero, status: x.os.status }, ocorrencia: x.ocorrencia, sobreposicao: x.sobreposicao };
+        } catch (e) {
+            if (e instanceof OC.ErroAtendimento) return { ok: false, status: e.status, codigo: e.corpo?.codigo ?? null, erro: e.corpo?.erro ?? null };
+            console.error('⚠️ wizard (OS de instalacao):', e?.message);
+            return { ok: false, status: 500, codigo: 'falhou', erro: 'Nao consegui gerar a OS de instalacao agora: gere pela ficha do contrato' };
+        }
+    }
+
     app.get('/api/cadastro/estado', (req, res) => {
         res.json({
             ok: true, ligado: M.cadastroLigado(), ponte_sgp_status: M.ponteLigada(),
@@ -151,8 +195,11 @@ module.exports = function setupCadastroRoutes(app, ctx) {
     });
     app.post('/api/cadastro/clientes', async (req, res) => {
         try {
+            const inst = pedidoDeInstalacao(req);
+            if (inst?.status) return res.status(inst.status).json(inst.corpo);
             const r = await novo().criar(req.body || {}, req.ator, { podeEmitirCarne: escopo.temPermissao(req.acesso, 'carne.emitir'), acessoTotal: Boolean(req.acesso?.acessoTotal) });
             req.alvoAuditoria = { contrato_id: r.contrato_id, cad_cliente_id: r.cliente_id, cliente_id: r.cobranca?.cliente_id ?? null };
+            if (inst) r.instalacao = await instalacaoDoWizard(req, r, inst.corpo);
             res.status(r.repetido ? 200 : 201).json(r);
         } catch (e) { tratarNovo(req, res, e, 'cadastro-novo'); }
     });
@@ -161,8 +208,11 @@ module.exports = function setupCadastroRoutes(app, ctx) {
     });
     app.post('/api/cadastro/clientes/:id/contratos', async (req, res) => {
         try {
+            const inst = pedidoDeInstalacao(req);
+            if (inst?.status) return res.status(inst.status).json(inst.corpo);
             const r = await novo().criar(req.body || {}, req.ator, { clienteExistenteId: String(req.params.id), podeEmitirCarne: escopo.temPermissao(req.acesso, 'carne.emitir'), acessoTotal: Boolean(req.acesso?.acessoTotal) });
             req.alvoAuditoria = { contrato_id: r.contrato_id, cad_cliente_id: r.cliente_id, cliente_id: r.cobranca?.cliente_id ?? null };
+            if (inst) r.instalacao = await instalacaoDoWizard(req, r, inst.corpo);
             res.status(r.repetido ? 200 : 201).json(r);
         } catch (e) { tratarNovo(req, res, e, 'cadastro-novo-contrato'); }
     });

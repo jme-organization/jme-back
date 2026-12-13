@@ -26,6 +26,8 @@ const fttx = require('../services/fttxService');
 const popRede = require('../services/popRede');
 const escopo = require('../middleware/permissao');
 const { PERMISSOES } = require('../config/papeis');
+const { criarRedeOs } = require('../services/redeOs');
+const osRede = require('../services/atendimento/osRede');
 
 const RECUSAS = {
     ja_em_andamento: [409, 'Ja existe uma acao em andamento para este login'],
@@ -112,6 +114,8 @@ module.exports = function setupRotasRede(app, ctx) {
     disjuntor.carregar(firebaseDb).catch(() => {});
     // Job que ficou 'enviado' quando o processo morreu vira 'indeterminado'.
     redeJobs.fecharPendentesDoBootAnterior().catch(() => {});
+    // Fatia E4: acao de dentro da OS (`os_id`) e o limite `exige_os`.
+    const redeOs = criarRedeOs({ db: firebaseDb, sse: sseService });
 
     /**
      * Contrato + login do corpo/params: o login TEM que ser do contrato na copia
@@ -161,6 +165,9 @@ module.exports = function setupRotasRede(app, ctx) {
                 ok: true,
                 contrato: { id: copia.contratoId, pop: pop?.nome ?? null, popId: copia.popId, cliente: copia.nome },
                 login, logins: copia.logins, onu, onusAmbiguas: onus.length > 1 ? onus : undefined,
+                // Fatia E4 (so com OS_ENABLED e REDE_ACOES_ENABLED): permissoes que, para
+                // esta pessoa, so funcionam de dentro de uma OS (`exige_os`; vazio = nenhuma).
+                ...(osRede.vinculoAtivo() ? { exige_os: osRede.ACOES_EXIGEM_OS.filter((p) => osRede.exigeOs(req.acesso, p)) } : {}),
             };
             if (!login) return res.json({ ...base, sessao: null, servico: null, acoes: await acoes(req, { pop, sessao: null, servico: null, onu, login }) });
             if (!sgp.sgpAtivo()) return res.status(503).json({ ok: false, erro: 'Integracao com o SGP desligada (SGP_APP/SGP_TOKEN)', codigo: 'sgp_desligado' });
@@ -246,6 +253,8 @@ module.exports = function setupRotasRede(app, ctx) {
             if (alvo.status) return res.status(alvo.status).json(alvo.corpo);
             const barrado = await guarda.barrar(req, { flagRede: true, popDe: async () => alvo.pop });
             if (barrado) return res.status(barrado.status).json(barrado.corpo);
+            const vinculo = await redeOs.preparar(req, 'rede.derrubar_sessao', { contratoId: alvo.copia.contratoId });
+            if (vinculo.falha) return res.status(vinculo.falha.status).json(vinculo.falha.corpo);
 
             const chaveLogin = `derrubar:login:${alvo.login.toLowerCase()}`;
             const chavePessoa = `derrubar:pessoa:${req.ator.id}`;
@@ -278,13 +287,14 @@ module.exports = function setupRotasRede(app, ctx) {
 
                 const r = await redeJobs.derrubar({
                     contratoId: alvo.copia.contratoId, login: alvo.login, pop: alvo.popNome, motivo: textoOuNull(motivo),
-                    sessaoAntes: s.sessao, chave, ...ator(req),
+                    sessaoAntes: s.sessao, chave, ...ator(req), os_id: vinculo.os?.id ?? null,
                 });
                 if (r.erro) {
                     const [status, msg] = RECUSAS[r.erro] || [400, 'Acao recusada'];
                     return res.status(status).json({ ok: false, erro: msg, codigo: r.erro, job: r.job || null });
                 }
                 if (!r.reaproveitado) reserva.firmar();
+                await redeOs.anotar(vinculo.os, r.job, { acao: 'derrubar_sessao', origem: 'rede', alvo: { contrato: alvo.copia.contratoId, login: alvo.login }, ator: req.ator });
                 if (sseService) sseService.notificar('rede');
                 return res.status(202).json({ ok: true, job: r.job, reaproveitado: Boolean(r.reaproveitado) });
             } finally {
@@ -319,6 +329,8 @@ module.exports = function setupRotasRede(app, ctx) {
             if (alvo.status) return res.status(alvo.status).json(alvo.corpo);
             const barrado = await guarda.barrar(req, { flagRede: true, popDe: async () => alvo.pop });
             if (barrado) return res.status(barrado.status).json(barrado.corpo);
+            const vinculo = await redeOs.preparar(req, 'rede.trocar_mac', { contratoId: alvo.copia.contratoId });
+            if (vinculo.falha) return res.status(vinculo.falha.status).json(vinculo.falha.corpo);
 
             const total = guarda.acessoTotal(req);
             const chavePessoa = `mac:pessoa:${req.ator.id}`;
@@ -343,13 +355,14 @@ module.exports = function setupRotasRede(app, ctx) {
 
                 const r = await redeJobs.trocarMac({
                     contratoId: alvo.copia.contratoId, login: alvo.login, pop: alvo.popNome, motivo: textoOuNull(motivo),
-                    servicoAntes: atual.servico, macNovo, derrubarDepois: derrubarDepois !== false, chave, ...ator(req),
+                    servicoAntes: atual.servico, macNovo, derrubarDepois: derrubarDepois !== false, chave, ...ator(req), os_id: vinculo.os?.id ?? null,
                 });
                 if (r.erro) {
                     const [status, msg] = RECUSAS[r.erro] || [400, 'Acao recusada'];
                     return res.status(status).json({ ok: false, erro: msg, codigo: r.erro, job: r.job || null });
                 }
                 if (!r.reaproveitado) reserva.firmar();
+                await redeOs.anotar(vinculo.os, r.job, { acao: ehLimpar ? 'limpar_mac' : 'trocar_mac', origem: 'rede', alvo: { contrato: alvo.copia.contratoId, login: alvo.login }, ator: req.ator });
                 if (sseService) sseService.notificar('rede');
                 // `antes.mac` alimenta o botao "voltar ao MAC anterior" (mesma rota).
                 return res.status(202).json({ ok: true, job: r.job, antes: { mac: atual.servico.mac || null }, reaproveitado: Boolean(r.reaproveitado) });
