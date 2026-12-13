@@ -110,6 +110,8 @@ async function gravar(job) {
             // impressao do pedido, para o retry depois de um restart achar o job.
             chave: job.chave ?? null,
             hash: job.hash ?? null,
+            // Fatia E4: a OS de onde a acao saiu (null = da tela de ONUs/ficha).
+            os_id: job.os_id ?? null,
         }, { merge: true });
     } catch (e) {
         console.error('⚠️ FTTX: falhou gravando job no Firestore:', e?.message || e);
@@ -129,8 +131,8 @@ async function transicao(job, estado, extra = {}) {
 
 function publico(job) {
     if (!job) return null;
-    const { id, comando, estado, onuId, phyAddr, login, criadoEm, terminadoEm, duracaoMs, mensagem, motivo } = job;
-    return { id, comando, estado, onuId, phyAddr, login, criadoEm, terminadoEm, duracaoMs, mensagem, motivo: motivo ?? null };
+    const { id, comando, estado, onuId, phyAddr, login, criadoEm, terminadoEm, duracaoMs, mensagem, motivo, os_id: osId } = job;
+    return { id, comando, estado, onuId, phyAddr, login, criadoEm, terminadoEm, duracaoMs, mensagem, motivo: motivo ?? null, os_id: osId ?? null };
 }
 
 /** Job ativo pra esta ONU e este comando, se houver. */
@@ -230,7 +232,7 @@ async function esperaDoReset(onuId, janelaMs) {
     return ultimo ? Math.max(1, Math.ceil((ultimo + janelaMs - Date.now()) / 1000)) : 0;
 }
 
-async function enfileirar({ comando, onuId, phyAddr, chave, ip, sessao, usuario_id = null, usuario_nome = null, motivo = null, pop = null, hash = null }) {
+async function enfileirar({ comando, onuId, phyAddr, chave, ip, sessao, usuario_id = null, usuario_nome = null, motivo = null, pop = null, hash = null, os_id = null }) {
     podar();      // um clique paga a limpeza do que ja terminou faz tempo
 
     // Object.hasOwn: 'constructor' ou 'toString' nao sao comando; array nao e texto.
@@ -260,7 +262,7 @@ async function enfileirar({ comando, onuId, phyAddr, chave, ip, sessao, usuario_
     if (achado.erro === 'nao_encontrada') {
         // Pro deauth isso ja e o desfecho: nao ha o que desautorizar.
         if (spec.confirmaSumindo) {
-            const job = novoJob({ comando, onuId, phyAddr, ip, sessao, usuario_id, usuario_nome, motivo, pop, chave, hash });
+            const job = novoJob({ comando, onuId, phyAddr, ip, sessao, usuario_id, usuario_nome, motivo, pop, chave, hash, os_id });
             await transicao(job, 'ja_ausente', { mensagem: 'A ONU ja nao estava na OLT antes do comando' });
             return { job: publico(job) };
         }
@@ -270,7 +272,7 @@ async function enfileirar({ comando, onuId, phyAddr, chave, ip, sessao, usuario_
 
     const onu = achado.onu;
     const job = novoJob({
-        comando, onuId, phyAddr, ip, sessao, usuario_id, usuario_nome, motivo, pop, chave, hash,
+        comando, onuId, phyAddr, ip, sessao, usuario_id, usuario_nome, motivo, pop, chave, hash, os_id,
         slot: onu.slot, pon: onu.pon, login: onu.login || null,
     });
     if (chave) porChave.set(chave, job.id);
@@ -294,7 +296,7 @@ async function enfileirar({ comando, onuId, phyAddr, chave, ip, sessao, usuario_
  * do `unauth`), o modo, a descricao e, se houver, o contrato. VLAN, tipo de ONU
  * e template NAO vem de la — sao decididos no servidor.
  */
-async function autorizar({ serial, slot, pon, modo, descricao, contratoId, pppoeLogin, pppoeSenha, chave, ip, sessao, usuario_id = null, usuario_nome = null, motivo = null, pop = null, hash = null }) {
+async function autorizar({ serial, slot, pon, modo, descricao, contratoId, pppoeLogin, pppoeSenha, chave, ip, sessao, usuario_id = null, usuario_nome = null, motivo = null, pop = null, hash = null, os_id = null }) {
     podar();
     if (!fttx.escritaHabilitada()) return { erro: 'escrita_desligada' };
     if (!serial || slot === undefined || pon === undefined) return { erro: 'alvo_incompleto' };
@@ -323,7 +325,7 @@ async function autorizar({ serial, slot, pon, modo, descricao, contratoId, pppoe
         return { erro: 'ja_autorizada' };
     }
 
-    const job = novoJob({ comando: 'autorizar', onuId: null, phyAddr: alvo, slot, pon, login: pppoeLogin || null, ip, sessao, usuario_id, usuario_nome, motivo, pop, chave, hash });
+    const job = novoJob({ comando: 'autorizar', onuId: null, phyAddr: alvo, slot, pon, login: pppoeLogin || null, ip, sessao, usuario_id, usuario_nome, motivo, pop, chave, hash, os_id });
     if (chave) porChave.set(chave, job.id);
     await transicao(job, 'aceito');
 

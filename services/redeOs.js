@@ -1,0 +1,82 @@
+// services/redeOs.js
+// =====================================================
+// Fatia E4 (plano ocorrencias-e-os, secao 5): a ponte entre as rotas de rede
+// (routes/rede.js, routes/fttx.js) e a OS. Confere, ANTES de qualquer envio,
+// que a acao pedida com `os_id` e do MESMO contrato da OS (pela copia do SGP)
+// e, depois que o job nasce, anota o job na linha do tempo da OS.
+//
+// Nao escreve na rede: so le a copia (`sgpRede.contratoDaCopia`) e chama
+// services/atendimento/osRede.js. Com OS_ENABLED ou REDE_ACOES_ENABLED
+// desligado, `preparar` devolve { os: null } e a rota segue exatamente como
+// antes (o `os_id` e ignorado).
+// =====================================================
+'use strict';
+
+const sgpRede = require('./sgpRede');
+const osRede = require('./atendimento/osRede');
+const escopo = require('../middleware/permissao');
+
+const serial = (v) => String(v ?? '').trim().toUpperCase().replace(/[^0-9A-Z]/g, '');
+
+function criarRedeOs({ db, sse = null, contratoDaCopia = sgpRede.contratoDaCopia, agora = () => Date.now() } = {}) {
+    /** O contrato da acao (id da copia do SGP ou o nosso) e o da OS? */
+    const mesmoContrato = (alvoId, os, contrato) => {
+        const a = String(alvoId ?? '').trim();
+        if (!a) return false;
+        return a === String(os.contrato_id ?? '') || (contrato?.sgp_contrato_id !== undefined && contrato?.sgp_contrato_id !== null && a === String(contrato.sgp_contrato_id));
+    };
+
+    /** A ONU (id + serial) e de um login do contrato da OS, pela copia do SGP? */
+    async function onuDoContrato(onu, os, contrato) {
+        const sgpId = contrato?.sgp_contrato_id ?? null;
+        if (sgpId === null || sgpId === undefined || sgpId === '') return false;
+        const copia = await contratoDaCopia(db, sgpId);
+        if (!copia) return false;
+        return (copia.onus || []).some((o) => String(o.id) === String(onu.onuId) && serial(o.phy_addr) === serial(onu.phyAddr));
+    }
+
+    /**
+     * Antes da acao. `alvo`: { contratoId } (sessao, MAC, autorizar) ou
+     * { onu: { onuId, phyAddr } } (reset, desautorizar). Devolve:
+     *   { os: null }                     -> sem vinculo (flag desligada ou sem os_id e sem exige_os)
+     *   { os: { id, numero } }           -> acao ligada a esta OS
+     *   { falha: { status, corpo } }     -> recusada: nada foi enviado
+     */
+    async function preparar(req, perm, alvo = {}) {
+        if (!osRede.vinculoAtivo()) return { os: null };
+        const osId = req.body?.os_id;
+        const semOs = osId === undefined || osId === null || osId === '';
+        if (semOs) {
+            if (osRede.exigeOs(req.acesso, perm)) {
+                return { falha: { status: 403, corpo: { ok: false, codigo: 'exige_os', erro: 'Esta acao so de dentro de uma OS do cliente (exige_os): abra pela OS.' } } };
+            }
+            return { os: null };
+        }
+        const restrito = escopo.filtroDePop(req) !== null;
+        const podePop = (pop) => !restrito || (pop !== null && escopo.popPermitido(req, pop));
+        const r = await osRede.carregar(db, osId, { ator: req.ator, podeQualquer: escopo.temPermissao(req.acesso, 'os.despachar'), podePop });
+        if (r.falha) return { falha: r.falha };
+        const outro = { falha: { status: 409, corpo: { ok: false, codigo: 'os_de_outro_contrato', erro: 'Esta OS e de outro contrato: a acao tem que ser no cliente da OS.' } } };
+        if (alvo.onu) {
+            if (!(await onuDoContrato(alvo.onu, r.os, r.contrato))) return outro;
+        } else if (!mesmoContrato(alvo.contratoId, r.os, r.contrato)) {
+            return outro;
+        }
+        return { os: { id: r.os.id, numero: r.os.numero ?? null } };
+    }
+
+    /** Depois que o job nasceu: anota na OS (melhor esforco; o job ja existe). */
+    async function anotar(os, job, { acao, origem, alvo = null, ator = null } = {}) {
+        if (!os?.id || !job?.id) return;
+        try {
+            const ok = await osRede.anotarJob(db, os.id, { job_id: job.id, acao, origem, alvo, ator, agora: agora() });
+            if (ok && sse) { try { sse.notificar('os'); } catch (_) { /* aviso nao derruba */ } }
+        } catch (e) {
+            console.error('⚠️ OS (anotar job de rede):', e?.message);
+        }
+    }
+
+    return { preparar, anotar };
+}
+
+module.exports = { criarRedeOs };
