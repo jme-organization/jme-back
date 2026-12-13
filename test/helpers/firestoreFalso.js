@@ -39,7 +39,16 @@ function criarFirestoreFalso(dados = {}, { exigirLimit = false } = {}) {
             return lerDoc(nome, id);
         },
         collection: (sub) => colecao(`${nome}/${id}/${sub}`),
-        // Escrita minima: set (com merge raso ou mergeFields de 1o nivel), update, delete.
+        // Escrita minima: create, set (com merge raso ou mergeFields de 1o nivel), update, delete.
+        async create(dados) {
+            if (col(nome).has(id)) {
+                const err = new Error(`ALREADY_EXISTS: ${nome}/${id}`);
+                err.code = 6;
+                throw err;
+            }
+            contarEscrita(nome);
+            col(nome).set(id, { ...dados });
+        },
         async set(dados, opcoes) {
             contarEscrita(nome);
             const atual = col(nome).get(id);
@@ -60,6 +69,7 @@ function criarFirestoreFalso(dados = {}, { exigirLimit = false } = {}) {
         async delete() { contarEscrita(nome); col(nome).delete(id); },
     });
     let seqAuto = 0;
+    let filaTx = Promise.resolve();
     const lerDoc = (nome, id) => {
         const d = col(nome).get(id);
         return { exists: d !== undefined, id, ref: docRef(nome, id), data: () => d };
@@ -161,40 +171,105 @@ function criarFirestoreFalso(dados = {}, { exigirLimit = false } = {}) {
         };
     }
 
+    const LIMITE_BATCH = 500;
+    const aplicarLote = async (ops) => {
+        if (ops.length > LIMITE_BATCH) {
+            const err = new Error(`INVALID_ARGUMENT: batch com ${ops.length} operacoes excede o limite de ${LIMITE_BATCH} do Firestore`);
+            err.code = 3;
+            throw err;
+        }
+        // Valida create/update antes de mutar (atomicidade do WriteBatch / Transaction).
+        const estado = new Map();
+        const existe = (nome, id) => {
+            const chave = `${nome}\0${id}`;
+            return estado.has(chave) ? estado.get(chave) : col(nome).has(id);
+        };
+        for (const op of ops) {
+            const chave = `${op.ref._nome}\0${op.ref.id}`;
+            if (op.tipo === 'create') {
+                if (existe(op.ref._nome, op.ref.id)) {
+                    const err = new Error(`ALREADY_EXISTS: ${op.ref._nome}/${op.ref.id}`);
+                    err.code = 6;
+                    throw err;
+                }
+                estado.set(chave, true);
+            } else if (op.tipo === 'update') {
+                if (!existe(op.ref._nome, op.ref.id)) {
+                    const err = new Error(`NOT_FOUND: ${op.ref._nome}/${op.ref.id}`);
+                    err.code = 5;
+                    throw err;
+                }
+            } else if (op.tipo === 'set') {
+                estado.set(chave, true);
+            } else if (op.tipo === 'delete') {
+                estado.set(chave, false);
+            }
+        }
+        for (const op of ops) {
+            if (op.tipo === 'create') await op.ref.create(op.d);
+            else if (op.tipo === 'set') await op.ref.set(op.d, op.o);
+            else if (op.tipo === 'update') await op.ref.update(op.d);
+            else if (op.tipo === 'delete') await op.ref.delete();
+        }
+    };
+    const lerTodos = (refs) => {
+        leituras.idas++;
+        leituras.docGets += refs.length;
+        return refs.map((r) => lerDoc(r._nome, r.id));
+    };
+
     return {
         consultas,
         leituras,
         escritas,
         collection: (nome) => colecao(nome),
-        // Lote: as operacoes so valem no commit, cada uma conta como uma escrita.
+        // Lote: as operacoes so valem no commit, limite real de 500 operacoes, cada uma conta como uma escrita.
         batch() {
             const ops = [];
             const b = {
-                set: (ref, d, o) => { ops.push(() => ref.set(d, o)); return b; },
-                update: (ref, d) => { ops.push(() => ref.update(d)); return b; },
-                delete: (ref) => { ops.push(() => ref.delete()); return b; },
-                async commit() { for (const op of ops) await op(); },
+                create: (ref, d) => { ops.push({ tipo: 'create', ref, d }); return b; },
+                set: (ref, d, o) => { ops.push({ tipo: 'set', ref, d, o }); return b; },
+                update: (ref, d) => { ops.push({ tipo: 'update', ref, d }); return b; },
+                delete: (ref) => { ops.push({ tipo: 'delete', ref }); return b; },
+                async commit() { await aplicarLote(ops); },
             };
             return b;
         },
-        // Transacao simplificada: leituras e escritas aplicadas na hora (processo unico, sem corrida).
+        // Transacao: serializada na fila, todas as leituras antes das escritas, escritas aplicadas no commit.
         async runTransaction(fn) {
-            const tx = {
-                get: (ref) => ref.get(),
-                set: (ref, dados, opcoes) => ref.set(dados, opcoes),
-                update: (ref, dados) => ref.update(dados),
-                delete: (ref) => ref.delete(),
+            const executar = async () => {
+                const ops = [];
+                const exigirAntesDeEscrever = () => {
+                    if (ops.length) throw new Error('leitura depois de escrita na transacao (Firestore exige todas as leituras antes das escritas)');
+                };
+                const tx = {
+                    async get(ref) {
+                        exigirAntesDeEscrever();
+                        return ref.get();
+                    },
+                    async getAll(...refs) {
+                        exigirAntesDeEscrever();
+                        return lerTodos(refs);
+                    },
+                    create: (ref, dados) => { ops.push({ tipo: 'create', ref, d: dados }); return tx; },
+                    set: (ref, dados, opcoes) => { ops.push({ tipo: 'set', ref, d: dados, o: opcoes }); return tx; },
+                    update: (ref, dados) => { ops.push({ tipo: 'update', ref, d: dados }); return tx; },
+                    delete: (ref) => { ops.push({ tipo: 'delete', ref }); return tx; },
+                };
+                const r = await fn(tx);
+                await aplicarLote(ops);
+                return r;
             };
-            return fn(tx);
+            const p = filaTx.then(executar, executar);
+            filaTx = p.catch(() => {});
+            return p;
         },
         // Leitura direta pra o teste conferir o que foi gravado.
         _doc: (nome, id) => col(nome).get(id),
         _docs: (nome) => [...col(nome).entries()],
         // Uma ida so, uma leitura por ref (existindo ou nao), como no Firestore.
         async getAll(...refs) {
-            leituras.idas++;
-            leituras.docGets += refs.length;
-            return refs.map((r) => lerDoc(r._nome, r.id));
+            return lerTodos(refs);
         },
     };
 }

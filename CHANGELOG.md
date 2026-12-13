@@ -5,6 +5,14 @@ Todas as mudanças relevantes deste projeto. Formato baseado em
 
 ## [Não lançado]
 
+### Adicionado
+
+- Atendimento (fatia E5, atrás de `ATENDIMENTO_V2_ENABLED`): ocorrências em lote e desativação do legado (#39):
+  - `POST /api/atendimento/ocorrencias/grupo` (`ocorrencia.lote`): abre 1 ocorrência mãe (`eh_grupo: true`) e ocorrências filhas em lote (`grupo_id`) a partir de uma queda aberta na Rede (PON ou POP), sem duplicar quem já tem ocorrência aberta do mesmo tipo, idempotente por `chave`, teto de 300 filhas (escrita em batches de até 400 operações) e escopo de POP pela regra central (`services/popNome.js`)
+  - `POST /api/atendimento/ocorrencias/:id/encerrar-lote` (`ocorrencia.lote`): encerra a ocorrência mãe e fecha em lote as filhas ainda em aberto com a mesma solução/motivo, mantendo intactas as já encerradas ou canceladas
+  - Filtro `grupo_id` em `GET /api/atendimento/ocorrencias` e índices compostos correspondentes em `firestore.indexes.json`
+  - Flag `ATENDIMENTO_LEGADO_DESLIGADO` (padrão `false`): quando ligada (`true`), responde **410** `rota_desativada` na escrita das rotas antigas de instalação (`/api/instalacoes*`, `/api/instalacoes-agendadas*`) e chamados (`/api/chamados/:id/*`, `POST /api/conversas/:numero/chamado`), mantendo leitura (`GET`/`HEAD`/`OPTIONS`) ativa (200)
+
 ## [1.27.0] - 2026-12-13
 
 ### Adicionado

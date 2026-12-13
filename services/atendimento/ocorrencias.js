@@ -24,6 +24,7 @@ const CFG = require('./config');
 const COLECAO = 'atd_ocorrencias';
 const CONTADORES = 'atd_contadores';
 const SUB_EVENTOS = 'eventos';
+const TRAVAS_GRUPO = 'atd_grupos_ativos';
 
 const STATUS = ['aberta', 'em_atendimento', 'aguardando_cliente', 'encerrada', 'cancelada'];
 const EM_ABERTO = ['aberta', 'em_atendimento', 'aguardando_cliente'];
@@ -43,7 +44,7 @@ const LIMITE_MAX = 200;
 const MAX_EVENTOS = 200;
 // Ordem de preferencia do UNICO filtro que vai para a consulta da fila (o mais
 // seletivo primeiro). Cada um tem indice (campo, criada_em) e (campo, pop_id, criada_em).
-const FILTRO_DE_CONSULTA = ['contrato_id', 'cliente_id', 'responsavel_id', 'status', 'em_aberto', 'setor', 'prioridade'];
+const FILTRO_DE_CONSULTA = ['grupo_id', 'contrato_id', 'cliente_id', 'responsavel_id', 'status', 'em_aberto', 'setor', 'prioridade'];
 
 const ligado = () => process.env.ATENDIMENTO_V2_ENABLED === 'true';
 
@@ -90,7 +91,7 @@ function doCadastro(lista, id, campo) {
 /** O que sai para o painel (sem os campos internos). */
 function publico(id, d, agoraMs) {
     if (!d) return null;
-    const { corpo_hash: _h, ...resto } = d;
+    const { corpo_hash: _h, _filhas_plano: _fp, trava_id: _ti, ...resto } = d;
     return { id, ...resto, atrasada: Boolean(d.em_aberto && d.prazo_em && Date.parse(d.prazo_em) < agoraMs) };
 }
 
@@ -121,6 +122,16 @@ function corpoParaAuditoria(acao, b = {}) {
             setor: s(b.setor, 40), tipo: s(b.tipo, 40), prioridade: s(b.prioridade, 20), descricao: s(b.descricao, 500), obs_interna: s(b.obs_interna, 500),
             classificacoes: Array.isArray(b.classificacoes) ? b.classificacoes.filter((x) => typeof x === 'string').slice(0, 10) : undefined,
         };
+    } else if (acao === 'grupo') {
+        campos = {
+            por: s(b.por, 20), pon: s(b.pon, 100), pop: s(b.pop, 100),
+            tipo: s(b.tipo, 40), setor: s(b.setor, 40), origem: s(b.origem, 40), prioridade: s(b.prioridade, 20),
+            descricao: s(b.descricao, 500), obs_interna: s(b.obs_interna, 500),
+            classificacoes: Array.isArray(b.classificacoes) ? b.classificacoes.filter((x) => typeof x === 'string').slice(0, 10) : undefined,
+            criar_filhas: typeof b.criar_filhas === 'boolean' ? b.criar_filhas : undefined,
+        };
+    } else if (acao === 'encerrar_lote') {
+        campos = { solucao: s(b.solucao, 500), motivo: s(b.motivo, 500) };
     }
     const saida = {};
     for (const [k, v] of Object.entries({ ...base, ...campos })) if (v !== undefined) saida[k] = v;
@@ -284,6 +295,22 @@ function criarOcorrencias({ db, sse = null, agora = () => Date.now(), popPorId =
             if (!(TRANSICOES[de] || []).includes(para)) {
                 throw erro(409, 'transicao_invalida', `De "${de}" nao vai para "${para}"`, { de, para, permitidas: TRANSICOES[de] || [] });
             }
+            const ehFechamento = para === 'encerrada' || para === 'cancelada';
+            let travaRef = null;
+            let travaSnap = null;
+            if (atual.eh_grupo && ehFechamento) {
+                if (atual.estado_grupo === 'montando') {
+                    throw erro(409, 'grupo_montando', 'Ocorrencia de grupo ainda esta montando as filhas; repita a abertura para completar');
+                }
+                const filhasAbertas = await tx.get(col().where('grupo_id', '==', ref.id).where('em_aberto', '==', true).limit(1));
+                if (!filhasAbertas.empty) {
+                    throw erro(409, 'use_encerrar_lote', 'Ocorrencia de grupo com filhas em aberto deve ser encerrada em lote');
+                }
+                if (atual.trava_id) {
+                    travaRef = db.collection(TRAVAS_GRUPO).doc(String(atual.trava_id));
+                    travaSnap = await tx.get(travaRef);
+                }
+            }
             const mudar = { status: para, em_aberto: EM_ABERTO.includes(para), atualizada_em: quando, versao: Number(atual.versao ?? 0) + 1 };
             // Assumir: quem poe em atendimento uma ocorrencia sem dono vira o responsavel.
             if (para === 'em_atendimento' && !atual.responsavel_id && ator?.id) {
@@ -293,6 +320,9 @@ function criarOcorrencias({ db, sse = null, agora = () => Date.now(), popPorId =
             if (para === 'encerrada') { mudar.solucao = solucao; mudar.encerrada_em = quando; }
             if (para === 'cancelada') { mudar.motivo_cancelamento = motivo; mudar.encerrada_em = quando; }
             tx.update(ref, mudar);
+            if (travaRef && travaSnap?.exists && travaSnap.data()?.ocorrencia_id === ref.id) {
+                tx.delete(travaRef);
+            }
             tx.set(ref.collection(SUB_EVENTOS).doc(`e${agora()}-status-${mudar.versao}`), {
                 tipo: 'status', de, para, texto: solucao || motivo || null, por: quem(ator), em: quando,
             });
@@ -449,7 +479,7 @@ function criarOcorrencias({ db, sse = null, agora = () => Date.now(), popPorId =
         if (filtros.prioridade !== undefined && filtros.prioridade !== '' && !CFG.PRIORIDADES.includes(filtros.prioridade)) {
             throw erro(400, 'prioridade_invalida', `prioridade: ${CFG.PRIORIDADES.join(' | ')}`);
         }
-        for (const campo of ['setor', 'prioridade', 'responsavel_id', 'cliente_id', 'contrato_id']) {
+        for (const campo of ['setor', 'prioridade', 'responsavel_id', 'cliente_id', 'contrato_id', 'grupo_id']) {
             const v = filtros[campo];
             if (v === undefined || v === '') continue;
             if (!ID_SEGURO.test(String(v))) throw erro(400, 'filtro_invalido', `${campo} invalido`);
@@ -509,5 +539,7 @@ function criarOcorrencias({ db, sse = null, agora = () => Date.now(), popPorId =
 
 module.exports = {
     criarOcorrencias, corpoParaAuditoria, ErroAtendimento, ligado,
-    COLECAO, CONTADORES, SUB_EVENTOS, FILTRO_DE_CONSULTA, STATUS, EM_ABERTO, TRANSICOES, protocoloDe, anoBrt, prazoDe,
+    COLECAO, CONTADORES, SUB_EVENTOS, TRAVAS_GRUPO, FILTRO_DE_CONSULTA, STATUS, EM_ABERTO, TRANSICOES,
+    ID_SEGURO, CHAVE_OK, erro, naoEncontrado, texto, hash, idDaChave, quem,
+    exigirChave, exigirVersao, doCadastro, publico, protocoloDe, anoBrt, prazoDe,
 };

@@ -62,6 +62,8 @@ const PERMISSOES = {
     'ocorrencia.ver':        { grupo: 'leitura', pop: true, descricao: 'Ver a fila de ocorrencias e cada ocorrencia (so dos POPs do usuario)' },
     'ocorrencia.abrir':      { grupo: 'escrita', descricao: 'Abrir ocorrencia e comentar' },
     'ocorrencia.gerenciar':  { grupo: 'escrita', pop: true, descricao: 'Classificar, mudar responsavel, encerrar e cancelar ocorrencia' },
+    // Fatia E5 (issue #39): abertura de grupo (queda em massa) e encerramento em lote.
+    'ocorrencia.lote':       { grupo: 'escrita', pop: true, descricao: 'Abrir ocorrencia de grupo (queda em massa) e encerrar filhas em lote' },
     'atendimento.configurar': { grupo: 'sistema', pedivel: false, descricao: 'Cadastros do atendimento: setores, tipos, tags, origens e prazos (SLA)' },
     // Fatia E2 (plano ocorrencias-e-os, secao 9): ordens de servico. Quem so
     // executa (sem os.ver) ve e mexe SO nas OS em que esta (tecnico ou auxiliar).
