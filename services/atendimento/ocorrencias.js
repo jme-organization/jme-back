@@ -43,7 +43,7 @@ const LIMITE_MAX = 200;
 const MAX_EVENTOS = 200;
 // Ordem de preferencia do UNICO filtro que vai para a consulta da fila (o mais
 // seletivo primeiro). Cada um tem indice (campo, criada_em) e (campo, pop_id, criada_em).
-const FILTRO_DE_CONSULTA = ['contrato_id', 'cliente_id', 'responsavel_id', 'status', 'em_aberto', 'setor', 'prioridade'];
+const FILTRO_DE_CONSULTA = ['grupo_id', 'contrato_id', 'cliente_id', 'responsavel_id', 'status', 'em_aberto', 'setor', 'prioridade'];
 
 const ligado = () => process.env.ATENDIMENTO_V2_ENABLED === 'true';
 
@@ -121,6 +121,16 @@ function corpoParaAuditoria(acao, b = {}) {
             setor: s(b.setor, 40), tipo: s(b.tipo, 40), prioridade: s(b.prioridade, 20), descricao: s(b.descricao, 500), obs_interna: s(b.obs_interna, 500),
             classificacoes: Array.isArray(b.classificacoes) ? b.classificacoes.filter((x) => typeof x === 'string').slice(0, 10) : undefined,
         };
+    } else if (acao === 'grupo') {
+        campos = {
+            por: s(b.por, 20), pon: s(b.pon, 100), pop: s(b.pop, 100),
+            tipo: s(b.tipo, 40), setor: s(b.setor, 40), origem: s(b.origem, 40), prioridade: s(b.prioridade, 20),
+            descricao: s(b.descricao, 500), obs_interna: s(b.obs_interna, 500),
+            classificacoes: Array.isArray(b.classificacoes) ? b.classificacoes.filter((x) => typeof x === 'string').slice(0, 10) : undefined,
+            criar_filhas: typeof b.criar_filhas === 'boolean' ? b.criar_filhas : undefined,
+        };
+    } else if (acao === 'encerrar_lote') {
+        campos = { solucao: s(b.solucao, 500), motivo: s(b.motivo, 500) };
     }
     const saida = {};
     for (const [k, v] of Object.entries({ ...base, ...campos })) if (v !== undefined) saida[k] = v;
@@ -449,7 +459,7 @@ function criarOcorrencias({ db, sse = null, agora = () => Date.now(), popPorId =
         if (filtros.prioridade !== undefined && filtros.prioridade !== '' && !CFG.PRIORIDADES.includes(filtros.prioridade)) {
             throw erro(400, 'prioridade_invalida', `prioridade: ${CFG.PRIORIDADES.join(' | ')}`);
         }
-        for (const campo of ['setor', 'prioridade', 'responsavel_id', 'cliente_id', 'contrato_id']) {
+        for (const campo of ['setor', 'prioridade', 'responsavel_id', 'cliente_id', 'contrato_id', 'grupo_id']) {
             const v = filtros[campo];
             if (v === undefined || v === '') continue;
             if (!ID_SEGURO.test(String(v))) throw erro(400, 'filtro_invalido', `${campo} invalido`);
@@ -509,5 +519,7 @@ function criarOcorrencias({ db, sse = null, agora = () => Date.now(), popPorId =
 
 module.exports = {
     criarOcorrencias, corpoParaAuditoria, ErroAtendimento, ligado,
-    COLECAO, CONTADORES, SUB_EVENTOS, FILTRO_DE_CONSULTA, STATUS, EM_ABERTO, TRANSICOES, protocoloDe, anoBrt, prazoDe,
+    COLECAO, CONTADORES, SUB_EVENTOS, FILTRO_DE_CONSULTA, STATUS, EM_ABERTO, TRANSICOES,
+    ID_SEGURO, CHAVE_OK, erro, naoEncontrado, texto, hash, idDaChave, quem,
+    exigirChave, exigirVersao, doCadastro, publico, protocoloDe, anoBrt, prazoDe,
 };
