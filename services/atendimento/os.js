@@ -1072,7 +1072,7 @@ function criarOs({
         return {
             ...r, os, ignorados: [...ignorados], ocorrencia: { id: os.ocorrencia_id ?? null, os_em_aberto: abertas, sugerir_encerrar: abertas === 0 },
             ...(itensComodato.length ? { comodato: comodatoRes } : {}),
-            ofertas: await ofertasDepois(os, comodatoRes),
+            ofertas: await ofertasDepois(os, comodatoRes, itensComodato),
         };
     }
 
@@ -1164,16 +1164,17 @@ function criarOs({
      * painel mostra os botoes; cada um chama a rota que ja existe, com a
      * permissao dela.
      */
-    async function ofertasDepois(os, comodatoRes = []) {
+    async function ofertasDepois(os, comodatoRes = [], itensComodato = []) {
         const ck = os.checklist && typeof os.checklist === 'object' ? os.checklist : {};
-        const registrou = comodatoRes.some((x) => x.ok);
+        const falharam = itensComodato.filter((_, i) => comodatoRes[i] && !comodatoRes[i].ok);
+        const enviouComodato = itensComodato.length > 0;
         const ofertas = {};
         const pre = (tipo, serial) => (typeof serial === 'string' && serial.trim() ? { tipo, serial: serial.trim().toUpperCase().replace(/\s+/g, '').slice(0, 40) } : null);
         if (os.motivo === 'instalacao') {
-            if (!registrou) {
-                const itens = [pre('onu', ck.serial_onu), pre('roteador', ck.roteador_entregue)].filter(Boolean);
-                if (itens.length) ofertas.registrar_comodato = { contrato_id: os.contrato_id, itens };
-            }
+            const itens = enviouComodato
+                ? falharam
+                : [pre('onu', ck.serial_onu), pre('roteador', ck.roteador_entregue)].filter(Boolean);
+            if (itens.length) ofertas.registrar_comodato = { contrato_id: os.contrato_id, itens };
             if (os.contrato_id && ID_SEGURO.test(String(os.contrato_id))) {
                 try {
                     const k = await db.collection('cad_contratos').doc(String(os.contrato_id)).get();
@@ -1182,10 +1183,10 @@ function criarOs({
             }
             ofertas.boas_vindas = { contrato_id: os.contrato_id };
         } else if (os.motivo === 'troca_equipamento') {
-            if (!registrou) {
-                const itens = [pre('onu', ck.serial_entrou)].filter(Boolean);
-                if (itens.length) ofertas.registrar_comodato = { contrato_id: os.contrato_id, itens };
-            }
+            const itens = enviouComodato
+                ? falharam
+                : [pre('onu', ck.serial_entrou)].filter(Boolean);
+            if (itens.length) ofertas.registrar_comodato = { contrato_id: os.contrato_id, itens };
             const saiu = pre('onu', ck.serial_saiu);
             if (saiu) ofertas.devolver_comodato = { contrato_id: os.contrato_id, serial: saiu.serial };
         } else if (os.motivo === 'mudanca_endereco') {

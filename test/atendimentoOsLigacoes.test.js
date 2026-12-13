@@ -294,7 +294,7 @@ describe('Cenario: comodato na instalacao', () => {
         assert.strictEqual(fim.ofertas.registrar_comodato, undefined);
     });
 
-    test('serial ja em comodato de outro contrato: a OS conclui e a resposta diz o que nao entrou', async () => {
+    test('serial ja em comodato de outro contrato: a OS conclui, a resposta diz o que nao entrou e a oferta traz os itens que falharam', async () => {
         const db = banco();
         const s = svc(db);
         const r = await s.gerarInstalacao('k1', { chave: chave(), tecnico_id: 'campo', data: HOJE, janela: 'manha' }, ator, equipeOk);
@@ -303,6 +303,32 @@ describe('Cenario: comodato na instalacao', () => {
         assert.strictEqual(fim.os.status, 'concluida');
         assert.strictEqual(fim.comodato[0].ok, false);
         assert.strictEqual(fim.comodato[0].codigo, 'equipamento_em_comodato');
+        assert.deepStrictEqual(fim.ofertas.registrar_comodato, {
+            contrato_id: 'k1',
+            itens: [{ tipo: 'onu', serial: 'DUPL00000001' }],
+        });
+    });
+
+    test('comodato parcial (1 entrou, 1 falhou): oferta registrar_comodato nao some e traz apenas o item que falhou', async () => {
+        const db = banco();
+        const s = svc(db);
+        const r = await s.gerarInstalacao('k1', { chave: chave(), tecnico_id: 'campo', data: HOJE, janela: 'manha' }, ator, equipeOk);
+        const v = await emExecucao(s, r.os);
+        const fim = await s.concluir(r.os.id, {
+            versao: v,
+            comodato: [
+                { tipo: 'onu', serial: 'ZTEG1111AAAA', modelo: 'F601' },
+                { tipo: 'roteador', serial: 'DUPL00000001', modelo: 'Archer' },
+            ],
+        }, campo);
+        assert.strictEqual(fim.os.status, 'concluida');
+        assert.strictEqual(fim.comodato[0].ok, true);
+        assert.strictEqual(fim.comodato[1].ok, false);
+        assert.strictEqual(fim.comodato[1].codigo, 'equipamento_em_comodato');
+        assert.deepStrictEqual(fim.ofertas.registrar_comodato, {
+            contrato_id: 'k1',
+            itens: [{ tipo: 'roteador', modelo: 'Archer', serial: 'DUPL00000001' }],
+        });
     });
 
     test('sem comodato no corpo: oferta pre-preenchida com o serial do checklist (nunca automatico)', async () => {
