@@ -584,3 +584,39 @@ describe('POST /api/atendimento/os/:id/fotos/revisao', () => {
         assert.strictEqual(reg.alvo.contrato_id, 'kSgp');
     });
 });
+
+describe('GET /api/atendimento/os/:id — sgp_contrato_id (#36)', () => {
+    test('OS ligada a contrato do SGP devolve sgp_contrato_id para o tecnico da equipe (sem clientes.ver)', async () => {
+        const g = await chamar('post', '/api/atendimento/ocorrencias/oJme/os', atendente, {
+            chave: chave('sgp-id'), motivo: 'reparo', tecnico_id: 'campo-e4', data: hoje(), janela: 'manha',
+        });
+        assert.strictEqual(g.status, 201, JSON.stringify(g.body));
+        const id = g.body.os.id;
+        assert.strictEqual(g.body.os.sgp_contrato_id, '100');
+
+        const v = await chamar('get', `/api/atendimento/os/${id}`, campo);
+        assert.strictEqual(v.status, 200, JSON.stringify(v.body));
+        assert.strictEqual(v.body.os.sgp_contrato_id, '100');
+
+        // Mesmo para OS antiga (sem sgp_contrato_id gravado no doc da OS), le de cad_contratos
+        const { sgp_contrato_id: _s, ...semCampo } = db._doc('atd_os', id);
+        await db.collection('atd_os').doc(id).set(semCampo);
+        const vLegado = await chamar('get', `/api/atendimento/os/${id}`, campo);
+        assert.strictEqual(vLegado.status, 200);
+        assert.strictEqual(vLegado.body.os.sgp_contrato_id, '100');
+
+        // Outro POP continua bloqueado (404)
+        assert.strictEqual((await chamar('get', `/api/atendimento/os/${id}`, ouro)).status, 404);
+    });
+
+    test('OS de contrato criado no wizard (sem SGP) devolve sgp_contrato_id: null', async () => {
+        const w = await chamar('post', '/api/cadastro/clientes', interno, corpoWizard(cpf('654321987'), {
+            instalacao: { tecnico_id: 'campo-e4', data: hoje(), janela: 'tarde' },
+        }));
+        assert.strictEqual(w.status, 201, JSON.stringify(w.body));
+        const osId = w.body.instalacao.os.id;
+        const v = await chamar('get', `/api/atendimento/os/${osId}`, campo);
+        assert.strictEqual(v.status, 200, JSON.stringify(v.body));
+        assert.strictEqual(v.body.os.sgp_contrato_id, null);
+    });
+});
