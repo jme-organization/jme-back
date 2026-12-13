@@ -132,7 +132,9 @@ const CAMPOS_DIAGNOSTICO = ['onu_id', 'serial', 'online', 'causa', 'rotulo', 'de
 /** Promessa com prazo: passou de `ms` = rejeita (quem chama trata como "sem dado"). */
 function comPrazo(promessa, ms) {
     let t;
-    const prazo = new Promise((_, rej) => { t = setTimeout(() => rej(new Error('prazo esgotado')), ms); if (t.unref) t.unref(); });
+    // Sem .unref(): o .finally ja limpa o timer; desreferenciar deixa o event loop
+    // encerrar antes do prazo quando `promessa` nao segura handle (ex.: Node 20/22).
+    const prazo = new Promise((_, rej) => { t = setTimeout(() => rej(new Error('prazo esgotado')), ms); });
     return Promise.race([promessa, prazo]).finally(() => clearTimeout(t));
 }
 
