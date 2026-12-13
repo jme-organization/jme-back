@@ -518,11 +518,29 @@
       "queryScope": "COLLECTION",
       "fields": [
         {
+          "fieldPath": "grupo_id",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "em_aberto",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "atd_ocorrencias",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
           "fieldPath": "contrato_id",
           "order": "ASCENDING"
         },
         {
           "fieldPath": "em_aberto",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "tipo",
           "order": "ASCENDING"
         }
       ]
@@ -538,6 +556,10 @@
         {
           "fieldPath": "em_aberto",
           "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "tipo",
+          "order": "ASCENDING"
         }
       ]
     },
@@ -551,6 +573,10 @@
         },
         {
           "fieldPath": "em_aberto",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "tipo",
           "order": "ASCENDING"
         }
       ]

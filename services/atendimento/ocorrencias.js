@@ -24,6 +24,7 @@ const CFG = require('./config');
 const COLECAO = 'atd_ocorrencias';
 const CONTADORES = 'atd_contadores';
 const SUB_EVENTOS = 'eventos';
+const TRAVAS_GRUPO = 'atd_grupos_ativos';
 
 const STATUS = ['aberta', 'em_atendimento', 'aguardando_cliente', 'encerrada', 'cancelada'];
 const EM_ABERTO = ['aberta', 'em_atendimento', 'aguardando_cliente'];
@@ -90,7 +91,7 @@ function doCadastro(lista, id, campo) {
 /** O que sai para o painel (sem os campos internos). */
 function publico(id, d, agoraMs) {
     if (!d) return null;
-    const { corpo_hash: _h, ...resto } = d;
+    const { corpo_hash: _h, _filhas_plano: _fp, trava_id: _ti, ...resto } = d;
     return { id, ...resto, atrasada: Boolean(d.em_aberto && d.prazo_em && Date.parse(d.prazo_em) < agoraMs) };
 }
 
@@ -294,6 +295,19 @@ function criarOcorrencias({ db, sse = null, agora = () => Date.now(), popPorId =
             if (!(TRANSICOES[de] || []).includes(para)) {
                 throw erro(409, 'transicao_invalida', `De "${de}" nao vai para "${para}"`, { de, para, permitidas: TRANSICOES[de] || [] });
             }
+            const ehFechamento = para === 'encerrada' || para === 'cancelada';
+            let travaRef = null;
+            let travaSnap = null;
+            if (atual.eh_grupo && ehFechamento) {
+                const filhasAbertas = await tx.get(col().where('grupo_id', '==', ref.id).where('em_aberto', '==', true).limit(1));
+                if (!filhasAbertas.empty) {
+                    throw erro(409, 'use_encerrar_lote', 'Ocorrencia de grupo com filhas em aberto deve ser encerrada em lote');
+                }
+                if (atual.trava_id) {
+                    travaRef = db.collection(TRAVAS_GRUPO).doc(String(atual.trava_id));
+                    travaSnap = await tx.get(travaRef);
+                }
+            }
             const mudar = { status: para, em_aberto: EM_ABERTO.includes(para), atualizada_em: quando, versao: Number(atual.versao ?? 0) + 1 };
             // Assumir: quem poe em atendimento uma ocorrencia sem dono vira o responsavel.
             if (para === 'em_atendimento' && !atual.responsavel_id && ator?.id) {
@@ -303,6 +317,9 @@ function criarOcorrencias({ db, sse = null, agora = () => Date.now(), popPorId =
             if (para === 'encerrada') { mudar.solucao = solucao; mudar.encerrada_em = quando; }
             if (para === 'cancelada') { mudar.motivo_cancelamento = motivo; mudar.encerrada_em = quando; }
             tx.update(ref, mudar);
+            if (travaRef && travaSnap?.exists && travaSnap.data()?.ocorrencia_id === ref.id) {
+                tx.delete(travaRef);
+            }
             tx.set(ref.collection(SUB_EVENTOS).doc(`e${agora()}-status-${mudar.versao}`), {
                 tipo: 'status', de, para, texto: solucao || motivo || null, por: quem(ator), em: quando,
             });
@@ -519,7 +536,7 @@ function criarOcorrencias({ db, sse = null, agora = () => Date.now(), popPorId =
 
 module.exports = {
     criarOcorrencias, corpoParaAuditoria, ErroAtendimento, ligado,
-    COLECAO, CONTADORES, SUB_EVENTOS, FILTRO_DE_CONSULTA, STATUS, EM_ABERTO, TRANSICOES,
+    COLECAO, CONTADORES, SUB_EVENTOS, TRAVAS_GRUPO, FILTRO_DE_CONSULTA, STATUS, EM_ABERTO, TRANSICOES,
     ID_SEGURO, CHAVE_OK, erro, naoEncontrado, texto, hash, idDaChave, quem,
     exigirChave, exigirVersao, doCadastro, publico, protocoloDe, anoBrt, prazoDe,
 };

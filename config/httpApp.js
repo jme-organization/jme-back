@@ -80,11 +80,12 @@ function configurarHttp(app, opcoes = {}) {
     });
 
     // Fatia E5 (issue #39): flag ATENDIMENTO_LEGADO_DESLIGADO (padrao desligada).
-    // Ligada (true), rotas antigas de instalacao e escrita em chamados respondem
-    // 410 Gone antes da porta de permissao e da auditoria. GET /api/chamados segue.
+    // Ligada (true), escrita nas rotas antigas de instalacao e chamados responde
+    // 410 Gone antes da porta de permissao e da auditoria. Leitura (GET/HEAD/OPTIONS) segue 200.
     const GRUPOS = require('../services/atendimento/grupos');
     app.use((req, res, next) => {
         if (!GRUPOS.legadoDesligado()) return next();
+        if (['GET', 'HEAD', 'OPTIONS'].includes(String(req.method || '').toUpperCase())) return next();
         const bloqueio = GRUPOS.rotaLegadoBloqueada(req.method, req.path);
         if (!bloqueio) return next();
         return res.status(410).json({ ok: false, erro: bloqueio.erro, codigo: 'rota_desativada', substituta: bloqueio.substituta });

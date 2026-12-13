@@ -60,6 +60,7 @@ function criarFirestoreFalso(dados = {}, { exigirLimit = false } = {}) {
         async delete() { contarEscrita(nome); col(nome).delete(id); },
     });
     let seqAuto = 0;
+    let filaTx = Promise.resolve();
     const lerDoc = (nome, id) => {
         const d = col(nome).get(id);
         return { exists: d !== undefined, id, ref: docRef(nome, id), data: () => d };
@@ -177,15 +178,20 @@ function criarFirestoreFalso(dados = {}, { exigirLimit = false } = {}) {
             };
             return b;
         },
-        // Transacao simplificada: leituras e escritas aplicadas na hora (processo unico, sem corrida).
+        // Transacao simplificada: serializada na fila para simular atomicidade em testes concorrentes.
         async runTransaction(fn) {
-            const tx = {
-                get: (ref) => ref.get(),
-                set: (ref, dados, opcoes) => ref.set(dados, opcoes),
-                update: (ref, dados) => ref.update(dados),
-                delete: (ref) => ref.delete(),
+            const executar = () => {
+                const tx = {
+                    get: (ref) => ref.get(),
+                    set: (ref, dados, opcoes) => ref.set(dados, opcoes),
+                    update: (ref, dados) => ref.update(dados),
+                    delete: (ref) => ref.delete(),
+                };
+                return fn(tx);
             };
-            return fn(tx);
+            const p = filaTx.then(executar, executar);
+            filaTx = p.catch(() => {});
+            return p;
         },
         // Leitura direta pra o teste conferir o que foi gravado.
         _doc: (nome, id) => col(nome).get(id),

@@ -151,8 +151,16 @@ module.exports = function setupAtendimentoRoutes(app, ctx) {
 
     app.post('/api/atendimento/ocorrencias/:id/encerrar-lote', async (req, res) => {
         try {
-            const r = await grupos().encerrarEmLote(req.params.id, req.body || {}, req.ator);
-            req.alvoAuditoria = { ...alvoDe(r.ocorrencia), encerradas: r.encerradas };
+            const restrito = escopo.filtroDePop(req) !== null;
+            const pops = restrito ? await popsDaCopia(req) : null;
+            const podePop = (pop) => !restrito || (pop !== null && escopo.popPermitido(req, pop, pops));
+            const r = await grupos().encerrarEmLote(req.params.id, req.body || {}, req.ator, { podePop, restrito });
+            req.alvoAuditoria = {
+                ...alvoDe(r.ocorrencia),
+                encerradas: r.encerradas,
+                puladas: r.puladas,
+                fora_do_escopo: r.fora_do_escopo,
+            };
             res.json(r);
         } catch (e) { tratar(res, e, 'atendimento-encerrar-lote'); }
     });

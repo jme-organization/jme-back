@@ -82,7 +82,10 @@ beforeEach(() => {
     popNome.limparCache(db);
 });
 
-const chamar = (metodo, caminho, u, corpo = {}) => H.req(app, metodo, caminho).set('Authorization', `Bearer ${H.tokenPessoa(u)}`).send(corpo);
+const chamar = (metodo, caminho, u, corpo) => {
+    const r = H.req(app, metodo, caminho).set('Authorization', `Bearer ${H.tokenPessoa(u)}`);
+    return corpo === undefined ? r : r.send(corpo);
+};
 const esperar = () => new Promise((ok) => setTimeout(ok, 30));
 
 describe('permissoes e flag ATENDIMENTO_V2_ENABLED na E5', () => {
@@ -163,6 +166,36 @@ describe('fluxo HTTP completo: grupo, repeticao, escopo de POP e encerrar em lot
         assert.strictEqual(okOuro.status, 201, JSON.stringify(okOuro.body));
         assert.strictEqual(okOuro.body.ocorrencia.pop, 'OURO-PE');
         assert.strictEqual(okOuro.body.resumo.filhas_criadas, 3);
+
+        // Segunda pessoa tentando abrir grupo na mesma PON aberta = 409 grupo_ja_aberto com id da mae
+        const dup = await chamar('post', '/api/atendimento/ocorrencias/grupo', atendLote, { chave: 'jme-dup-0001', pon: '0/7/2' });
+        assert.strictEqual(dup.status, 409, JSON.stringify(dup.body));
+        assert.strictEqual(dup.body.codigo, 'grupo_ja_aberto');
+        assert.strictEqual(dup.body.ocorrencia_id, maeJmeId);
+
+        // Tentar encerrar ou cancelar a mae com filhas abertas via /status = 409 use_encerrar_lote
+        const blqEnc = await chamar('post', `/api/atendimento/ocorrencias/${maeJmeId}/status`, atendLote, {
+            versao: 1, status: 'encerrada', solucao: 'Tentando fechar sem lote',
+        });
+        assert.strictEqual(blqEnc.status, 409);
+        assert.strictEqual(blqEnc.body.codigo, 'use_encerrar_lote');
+        const blqCan = await chamar('post', `/api/atendimento/ocorrencias/${maeJmeId}/status`, atendLote, {
+            versao: 1, status: 'cancelada', motivo: 'Tentando cancelar sem lote',
+        });
+        assert.strictEqual(blqCan.status, 409);
+        assert.strictEqual(blqCan.body.codigo, 'use_encerrar_lote');
+
+        // Encerrar em lote por usuario restrito a OURO ignora filha de outro POP (fora_do_escopo)
+        const maeOuroId = okOuro.body.ocorrencia.id;
+        const filhaOuro0 = okOuro.body.filhas[0].id;
+        await db.collection('atd_ocorrencias').doc(filhaOuro0).update({ pop_id: '1', pop: 'JME-PE' });
+        const encOuro = await chamar('post', `/api/atendimento/ocorrencias/${maeOuroId}/encerrar-lote`, atendOuroLote, {
+            versao: 1, solucao: 'OURO restabelecido',
+        });
+        assert.strictEqual(encOuro.status, 200, JSON.stringify(encOuro.body));
+        assert.strictEqual(encOuro.body.encerradas, 2);
+        assert.strictEqual(encOuro.body.fora_do_escopo, 1);
+        assert.strictEqual(db._doc('atd_ocorrencias', filhaOuro0).status, 'aberta', 'filha de JME nao foi fechada por usuario de OURO');
     });
 
     test('encerrar em lote pela rota fecha filhas abertas e mantem ja encerradas', async () => {
@@ -186,16 +219,23 @@ describe('fluxo HTTP completo: grupo, repeticao, escopo de POP e encerrar em lot
 });
 
 describe('Cenario: Legado desligado (ATENDIMENTO_LEGADO_DESLIGADO)', () => {
+    const ROTAS_LEITURA_200 = [
+        ['get', '/api/chamados'],
+        ['head', '/api/chamados'],
+        ['get', '/api/instalacoes'],
+        ['head', '/api/instalacoes'],
+        ['get', '/api/instalacoes-agendadas'],
+        ['head', '/api/instalacoes-agendadas'],
+    ];
+
     const ROTAS_410 = [
         ['post', '/api/chamados/ch1/assumir'],
         ['post', '/api/chamados/ch1/fechar'],
         ['post', '/api/conversas/5581999990001/chamado'],
-        ['get', '/api/instalacoes'],
         ['put', '/api/instalacoes/ni1'],
         ['post', '/api/instalacoes/ni1/confirmar'],
         ['post', '/api/instalacoes/ni1/finalizar'],
         ['delete', '/api/instalacoes/ni1'],
-        ['get', '/api/instalacoes-agendadas'],
         ['post', '/api/instalacoes-agendadas/ia1/confirmar'],
         ['post', '/api/instalacoes-agendadas/ia1/concluir'],
         ['post', '/api/instalacoes-agendadas/ia1/cancelar'],
@@ -203,19 +243,28 @@ describe('Cenario: Legado desligado (ATENDIMENTO_LEGADO_DESLIGADO)', () => {
 
     test('desligada por padrao: rotas antigas continuam 200', async () => {
         delete process.env.ATENDIMENTO_LEGADO_DESLIGADO;
-        for (const [m, c] of [['get', '/api/chamados'], ...ROTAS_410]) {
+        for (const [m, c] of ROTAS_LEITURA_200) {
+            const r = await chamar(m, c, admin);
+            assert.strictEqual(r.status, 200, `${m} ${c} deveria continuar 200 com flag desligada`);
+        }
+        for (const [m, c] of ROTAS_410) {
             const r = await chamar(m, c, admin, {});
             assert.strictEqual(r.status, 200, `${m} ${c} deveria continuar 200 com flag desligada`);
         }
     });
 
-    test('ATENDIMENTO_LEGADO_DESLIGADO=true: rotas antigas respondem 410 e GET /api/chamados continua 200', async () => {
+    test('ATENDIMENTO_LEGADO_DESLIGADO=true: escrita responde 410 e leitura (GET/HEAD/OPTIONS) de chamados e instalacoes continua ativa', async () => {
         process.env.ATENDIMENTO_LEGADO_DESLIGADO = 'true';
         const audAntes = db._docs('auditoria').length;
 
-        // GET /api/chamados continua 200
-        const getChamados = await chamar('get', '/api/chamados', atendente);
-        assert.strictEqual(getChamados.status, 200);
+        // Leitura (GET e HEAD) continua 200 tanto em chamados quanto em instalacoes
+        for (const [m, c] of ROTAS_LEITURA_200) {
+            const r = await chamar(m, c, atendente);
+            assert.strictEqual(r.status, 200, `${m} ${c} deveria continuar 200`);
+        }
+        // OPTIONS em instalacoes tambem nao leva 410 (CORS preflight)
+        const optInst = await H.req(app, 'options', '/api/instalacoes').set('Origin', 'http://localhost:5173');
+        assert.notStrictEqual(optInst.status, 410);
 
         for (const [m, c] of ROTAS_410) {
             const r = await chamar(m, c, admin, {});

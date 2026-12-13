@@ -18,21 +18,23 @@ const OC = require('./ocorrencias');
 const popNome = require('../popNome');
 
 const {
-    COLECAO, CONTADORES, SUB_EVENTOS, TRANSICOES, ID_SEGURO,
+    COLECAO, CONTADORES, SUB_EVENTOS, TRAVAS_GRUPO, TRANSICOES, ID_SEGURO,
     erro, texto, hash, idDaChave, quem, exigirChave, exigirVersao,
     doCadastro, publico, protocoloDe, anoBrt, prazoDe,
 } = OC;
 
 const TETO_FILHAS_PADRAO = 300;
 const LOTE_BATCH = 200;          // 200 filhas * 2 escritas (doc + evento) = 400 <= 500
+const LOTE_TX_ENCERRAR = 20;     // concorrencia limitada nas transacoes de encerramento por filha
 const LOTE_GETALL = 100;
 const LOTE_IN = 30;
+const LOTE_DEDUP = 150;
 const LOTE_LEITURA_FILHAS = 300;
 const MAX_PAGINAS_FILHAS = 10;
 const POR_VALIDOS = ['pon', 'pop'];
 
-// Flag da fatia E5: desligada por padrao. Ligada (true), rotas antigas de
-// instalacao e escrita de chamados respondem 410 Gone (GET /api/chamados segue).
+// Flag da fatia E5: desligada por padrao. Ligada (true), escrita nas rotas antigas de
+// instalacao e chamados responde 410 Gone (GET/HEAD/OPTIONS seguem 200).
 const legadoDesligado = () => process.env.ATENDIMENTO_LEGADO_DESLIGADO === 'true';
 
 const ROTA_INSTALACOES = /^\/api\/instalacoes(?:-agendadas)?(\/|$)/i;
@@ -42,18 +44,20 @@ const METODOS_LEITURA = ['GET', 'HEAD', 'OPTIONS'];
 
 /**
  * Rota antiga que responde 410 quando ATENDIMENTO_LEGADO_DESLIGADO=true.
+ * Leitura (GET/HEAD/OPTIONS) continua 200 para historico, igual aos chamados.
  * Devolve `{ erro, substituta }` ou null se a rota continua ativa.
  */
 function rotaLegadoBloqueada(metodo, caminho) {
     const c = String(caminho || '');
     const m = String(metodo || '').toUpperCase();
+    if (METODOS_LEITURA.includes(m)) return null;
     if (ROTA_INSTALACOES.test(c)) {
         return {
-            erro: 'Rota antiga de instalacoes desativada. Use o cadastro (wizard) e OS de instalacao.',
+            erro: 'Escrita na rota antiga de instalacoes desativada. Use o cadastro (wizard) e OS de instalacao.',
             substituta: '/api/atendimento/contratos/:id/instalacao',
         };
     }
-    if (!METODOS_LEITURA.includes(m) && (ROTA_CHAMADOS.test(c) || ROTA_CONVERSA_CHAMADO.test(c))) {
+    if (ROTA_CHAMADOS.test(c) || ROTA_CONVERSA_CHAMADO.test(c)) {
         return {
             erro: 'Escrita em chamados antigos desativada. Use /api/atendimento/ocorrencias.',
             substituta: '/api/atendimento/ocorrencias',
@@ -64,6 +68,20 @@ function rotaLegadoBloqueada(metodo, caminho) {
 
 const idDaFilha = (maeId, indice) => `${maeId}-f${String(indice + 1).padStart(3, '0')}`;
 const variantesId = (id) => (/^\d+$/.test(id) ? [id, Number(id)] : [id]);
+const popDaOcorrencia = (dados) => {
+    if (dados.pop_id !== null && dados.pop_id !== undefined) {
+        return { id: String(dados.pop_id), docId: String(dados.pop_id), nome: dados.pop ?? null };
+    }
+    if (dados.pop) return { nome: dados.pop };
+    return null;
+};
+const travaIdDe = (por, alvo, pop) => {
+    const popChave = pop?.docId ? `id:${String(pop.docId)}` : popNome.semAcento(pop?.nome || '');
+    const chave = por === 'pop'
+        ? { por: 'pop', pop: popChave || popNome.semAcento(alvo || '') }
+        : { por: 'pon', pon: popNome.semAcento(alvo || ''), pop: popChave };
+    return `t_${hash(chave)}`;
+};
 
 /** Le varios documentos por id em lotes de 100 (getAll). Nunca chama getAll vazio. */
 async function lerPorIds(db, colecao, ids) {
@@ -145,15 +163,29 @@ async function resolverCadastro(db, eventos) {
         }
         if (login && contratoPorLogin.has(login)) {
             const cid = contratoPorLogin.get(login);
-            return { contratoId: cid, contrato: porDocId.get(cid) || null, login };
+            if (porDocId.has(cid)) return { contratoId: cid, contrato: porDocId.get(cid), login };
         }
-        return { contratoId: sgpId && ID_SEGURO.test(sgpId) ? sgpId : null, contrato: null, login };
+        return { contratoId: null, contrato: null, login };
     };
+}
+
+/** Pagina uma consulta com `limit` + `startAfter` ate esgotar os resultados. */
+async function consultarPaginado(baseQuery, lote, aoLer) {
+    let cursor = null;
+    for (;;) {
+        let q = baseQuery;
+        if (cursor) q = q.startAfter(cursor);
+        const snap = await q.limit(lote).get();
+        for (const d of snap.docs) aoLer(d);
+        if (snap.size < lote) break;
+        cursor = snap.docs[snap.docs.length - 1];
+    }
 }
 
 /**
  * Busca ocorrencias ABERTAS do mesmo `tipo` para os clientes afetados.
- * Cada consulta usa `where` + `limit` e tem indice em firestore.indexes.json.
+ * Cada consulta filtra `tipo`, usa `where` + `limit` paginado ate esgotar e tem
+ * indice composto em firestore.indexes.json.
  */
 async function jaTemAbertaMesmoMotivo(db, afetados, tipoId) {
     const contratosAbertos = new Set();
@@ -163,41 +195,41 @@ async function jaTemAbertaMesmoMotivo(db, afetados, tipoId) {
     const contratoIds = [...new Set(afetados.map((a) => a.contrato_id).filter(Boolean))];
     for (let i = 0; i < contratoIds.length; i += LOTE_IN) {
         const bloco = contratoIds.slice(i, i + LOTE_IN);
-        const snap = await db.collection(COLECAO)
+        const base = db.collection(COLECAO)
             .where('contrato_id', 'in', bloco)
             .where('em_aberto', '==', true)
-            .limit(bloco.length * 5).get();
-        for (const d of snap.docs) {
+            .where('tipo', '==', tipoId);
+        await consultarPaginado(base, LOTE_DEDUP, (d) => {
             const o = d.data() || {};
             if (o.tipo === tipoId && o.contrato_id) contratosAbertos.add(String(o.contrato_id));
-        }
+        });
     }
 
     const clienteIds = [...new Set(afetados.filter((a) => a.cliente_id && (!a.contrato_id || !contratosAbertos.has(a.contrato_id))).map((a) => a.cliente_id))];
     for (let i = 0; i < clienteIds.length; i += LOTE_IN) {
         const bloco = clienteIds.slice(i, i + LOTE_IN);
-        const snap = await db.collection(COLECAO)
+        const base = db.collection(COLECAO)
             .where('cliente_id', 'in', bloco)
             .where('em_aberto', '==', true)
-            .limit(bloco.length * 5).get();
-        for (const d of snap.docs) {
+            .where('tipo', '==', tipoId);
+        await consultarPaginado(base, LOTE_DEDUP, (d) => {
             const o = d.data() || {};
             // Ocorrencia aberta a nivel de cliente (sem contrato) cobre qualquer contrato dele.
             if (o.tipo === tipoId && o.cliente_id && !o.contrato_id) clientesSemContratoAbertos.add(String(o.cliente_id));
-        }
+        });
     }
 
     const logins = [...new Set(afetados.filter((a) => !a.contrato_id && !a.cliente_id && a.login).map((a) => a.login))];
     for (let i = 0; i < logins.length; i += LOTE_IN) {
         const bloco = logins.slice(i, i + LOTE_IN);
-        const snap = await db.collection(COLECAO)
+        const base = db.collection(COLECAO)
             .where('login', 'in', bloco)
             .where('em_aberto', '==', true)
-            .limit(bloco.length * 5).get();
-        for (const d of snap.docs) {
+            .where('tipo', '==', tipoId);
+        await consultarPaginado(base, LOTE_DEDUP, (d) => {
             const o = d.data() || {};
             if (o.tipo === tipoId && o.login) loginsAbertos.add(String(o.login).toLowerCase());
-        }
+        });
     }
 
     return (a) => {
@@ -233,6 +265,71 @@ function criarGrupos({ db, sse = null, agora = () => Date.now(), popPorId = null
         if (popPorId) return popPorId(db, s);
         return { id: s, docId: s, nome: null };
     };
+
+    /**
+     * Grava com `set` idempotente (ids deterministicos) apenas as filhas que ainda
+     * nao existem no banco, em batches de ate 200 filhas (400 escritas <= 500), e
+     * marca a mae como `estado_grupo: 'completo'` somente apos o ultimo batch.
+     */
+    async function gravarFilhasFaltantes(maeRef, maeDados, existentesMap = new Map()) {
+        const plano = Array.isArray(maeDados._filhas_plano) ? maeDados._filhas_plano : [];
+        const faltam = plano.filter((item) => !existentesMap.has(item.id));
+        const criada = maeDados.criada_em;
+        const criadaMs = Date.parse(criada) || agora();
+        const novas = new Map();
+
+        for (let offset = 0; offset < faltam.length; offset += LOTE_BATCH) {
+            const batch = db.batch();
+            const fatia = faltam.slice(offset, offset + LOTE_BATCH);
+            for (const item of fatia) {
+                const fRef = col().doc(item.id);
+                const fDados = {
+                    protocolo: item.protocolo,
+                    cliente_id: item.cliente_id ?? null,
+                    contrato_id: item.contrato_id ?? null,
+                    login: item.login ?? null,
+                    tipo: maeDados.tipo,
+                    setor: maeDados.setor,
+                    origem: maeDados.origem,
+                    prioridade: maeDados.prioridade,
+                    classificacoes: maeDados.classificacoes || [],
+                    descricao: maeDados.descricao,
+                    obs_interna: maeDados.obs_interna ?? null,
+                    contato: { nome: item.nome ?? item.login ?? null, telefone: null },
+                    conversa_numero: null,
+                    pop_id: item.pop_id ?? null,
+                    pop: item.pop ?? null,
+                    prazo_em: maeDados.prazo_em,
+                    status: 'aberta',
+                    em_aberto: true,
+                    responsavel_id: null,
+                    responsavel_nome: null,
+                    os_ids: [],
+                    eh_grupo: false,
+                    grupo_id: maeRef.id,
+                    solucao: null,
+                    motivo_cancelamento: null,
+                    criada_por: maeDados.criada_por,
+                    criada_em: criada,
+                    atualizada_em: criada,
+                    encerrada_em: null,
+                    legado: null,
+                    versao: 1,
+                };
+                batch.set(fRef, fDados);
+                batch.set(fRef.collection(SUB_EVENTOS).doc(`e${criadaMs}-aberta`), {
+                    tipo: 'aberta', para: 'aberta', texto: null, grupo_id: maeRef.id, por: maeDados.criada_por, em: criada,
+                });
+                novas.set(item.id, fDados);
+            }
+            await batch.commit();
+        }
+
+        if (maeDados.estado_grupo !== 'completo') {
+            await maeRef.update({ estado_grupo: 'completo', _filhas_plano: null });
+        }
+        return novas;
+    }
 
     /**
      * Abre ocorrencia de grupo (mae) a partir de uma queda aberta na Rede (POP ou PON),
@@ -286,24 +383,31 @@ function criarGrupos({ db, sse = null, agora = () => Date.now(), popPorId = null
         const maeRef = col().doc(maeId);
 
         // Idempotencia rapida antes de ler a queda: repetir depois que a queda voltou
-        // devolve o mesmo resultado sem criar nada de novo.
+        // devolve o mesmo resultado; se a mae ficou em `montando`, completa as filhas faltantes.
         const montarRepetido = async (dados) => {
-            if (restrito) {
-                const popSalvo = dados.pop_id !== null && dados.pop_id !== undefined
-                    ? { id: String(dados.pop_id), docId: String(dados.pop_id), nome: dados.pop ?? null }
-                    : (dados.pop ? { nome: dados.pop } : null);
-                if (!podePop(popSalvo)) throw erro(403, 'pop_negado', 'POP fora do seu acesso');
+            if (restrito && !podePop(popDaOcorrencia(dados))) {
+                throw erro(403, 'pop_negado', 'POP fora do seu acesso');
             }
             if (dados.corpo_hash !== corpoHash) {
                 throw erro(409, 'chave_reusada', 'Esta chave ja foi usada com outros dados: gere uma chave nova.');
             }
-            const filhasMap = await lerPorIds(db, COLECAO, dados.filhas_ids || []);
-            const filhas = (dados.filhas_ids || []).filter((fid) => filhasMap.has(fid)).map((fid) => resumoFilha(fid, filhasMap.get(fid)));
-            const g = dados.grupo || {};
+            const filhasIdsSalvas = Array.isArray(dados.filhas_ids) ? dados.filhas_ids : [];
+            const filhasMap = await lerPorIds(db, COLECAO, filhasIdsSalvas);
+            let dadosFinais = dados;
+            const precisaCompletar = dados.estado_grupo === 'montando'
+                || (Array.isArray(dados._filhas_plano) && dados._filhas_plano.length > 0 && filhasMap.size < filhasIdsSalvas.length);
+            if (precisaCompletar) {
+                const novas = await gravarFilhasFaltantes(maeRef, dados, filhasMap);
+                for (const [fid, fd] of novas) filhasMap.set(fid, fd);
+                dadosFinais = { ...dados, estado_grupo: 'completo', _filhas_plano: null };
+                avisar();
+            }
+            const filhas = filhasIdsSalvas.filter((fid) => filhasMap.has(fid)).map((fid) => resumoFilha(fid, filhasMap.get(fid)));
+            const g = dadosFinais.grupo || {};
             return {
                 ok: true,
                 repetido: true,
-                ocorrencia: publico(maeId, dados, agora()),
+                ocorrencia: publico(maeId, dadosFinais, agora()),
                 resumo: {
                     total_afetados: g.total_afetados ?? 0,
                     filhas_criadas: g.filhas_criadas ?? filhas.length,
@@ -378,6 +482,24 @@ function criarGrupos({ db, sse = null, agora = () => Date.now(), popPorId = null
             throw erro(403, 'pop_negado', 'Queda fora do seu POP');
         }
 
+        // Deduplicacao rapida da mae por alvo (POP/PON) antes de ler cadastro/dedup.
+        const alvoCanonico = porBruto === 'pon' ? grupo.chave : (maePop?.nome || grupo.chave);
+        const travaId = travaIdDe(porBruto, alvoCanonico, maePop);
+        const travaRef = db.collection(TRAVAS_GRUPO).doc(travaId);
+        const travaPrevia = await travaRef.get();
+        if (travaPrevia.exists) {
+            const abertaId = travaPrevia.data()?.ocorrencia_id || null;
+            if (abertaId) {
+                const maeAberta = await col().doc(abertaId).get();
+                if (maeAberta.exists && maeAberta.data()?.eh_grupo === true && maeAberta.data()?.em_aberto === true) {
+                    throw erro(409, 'grupo_ja_aberto', 'Ja existe uma ocorrencia de grupo aberta para esta queda', {
+                        ocorrencia_id: abertaId,
+                        protocolo: maeAberta.data()?.protocolo ?? null,
+                    });
+                }
+            }
+        }
+
         // Deduplica eventos do mesmo cliente/contrato dentro da propria queda.
         const unicosEvento = [];
         const vistosEvento = new Set();
@@ -400,10 +522,11 @@ function criarGrupos({ db, sse = null, agora = () => Date.now(), popPorId = null
         const casar = criarFilhas ? await resolverCadastro(db, unicosEvento) : null;
         const afetados = [];
         const vistosContrato = new Set();
+        const vistosLoginSemContrato = new Set();
         for (const e of unicosEvento) {
             if (!criarFilhas) {
                 afetados.push({
-                    contrato_id: e.contrato_id ? String(e.contrato_id) : null,
+                    contrato_id: null,
                     cliente_id: null,
                     login: typeof e.login === 'string' && e.login.trim() ? e.login.trim().toLowerCase() : null,
                     pop_id: maePop?.docId ?? null,
@@ -416,6 +539,10 @@ function criarGrupos({ db, sse = null, agora = () => Date.now(), popPorId = null
             const contratoId = res.contratoId;
             if (contratoId && vistosContrato.has(contratoId)) continue;
             if (contratoId) vistosContrato.add(contratoId);
+            if (!contratoId && res.login) {
+                if (vistosLoginSemContrato.has(res.login)) continue;
+                vistosLoginSemContrato.add(res.login);
+            }
 
             const popIdContrato = c?.pop_id !== undefined && c?.pop_id !== null ? String(c.pop_id) : null;
             const popContrato = popIdContrato ? await nomePopPorId(popIdContrato, listaPops) : null;
@@ -461,7 +588,7 @@ function criarGrupos({ db, sse = null, agora = () => Date.now(), popPorId = null
 
         const infoGrupo = {
             por: porBruto,
-            alvo: porBruto === 'pon' ? grupo.chave : (maePop?.nome || grupo.chave),
+            alvo: alvoCanonico,
             pon: porBruto === 'pon' ? grupo.chave : null,
             pop: maePop?.nome ?? null,
             rua_provavel: grupo.rua_provavel ?? null,
@@ -471,13 +598,39 @@ function criarGrupos({ db, sse = null, agora = () => Date.now(), popPorId = null
             logins_afetados: loginsAfetados,
         };
 
-        // Transacao unica: grava a mae e reserva a faixa contigua de protocolos (mae + filhas).
+        // Transacao unica: confere idempotencia e trava por alvo (duas pessoas ao mesmo tempo),
+        // reserva a faixa contigua de protocolos e grava a mae em `montando` (quando ha filhas).
         const txRes = await db.runTransaction(async (tx) => {
             const ja = await tx.get(maeRef);
             if (ja.exists) return { repetido: true, dados: ja.data() || {} };
+
+            const trava = await tx.get(travaRef);
+            if (trava.exists) {
+                const abertaId = trava.data()?.ocorrencia_id || null;
+                if (abertaId) {
+                    const maeAberta = await tx.get(col().doc(abertaId));
+                    if (maeAberta.exists && maeAberta.data()?.eh_grupo === true && maeAberta.data()?.em_aberto === true) {
+                        throw erro(409, 'grupo_ja_aberto', 'Ja existe uma ocorrencia de grupo aberta para esta queda', {
+                            ocorrencia_id: abertaId,
+                            protocolo: maeAberta.data()?.protocolo ?? null,
+                        });
+                    }
+                }
+            }
+
             const cont = await tx.get(contRef);
             const inicio = Number(cont.exists ? cont.data()?.ultimo ?? 0 : 0) + 1;
             const novoUltimo = inicio + aCriar.length; // 1 (mae) + aCriar.length (filhas) -> inicio + aCriar.length
+            const planoFilhas = aCriar.map((item, idx) => ({
+                id: filhasIds[idx],
+                protocolo: protocoloDe(ano, inicio + 1 + idx),
+                cliente_id: item.cliente_id,
+                contrato_id: item.contrato_id,
+                login: item.login,
+                pop_id: item.pop_id,
+                pop: item.pop,
+                nome: (item.cliente_id ? (clientesMap.get(item.cliente_id)?.nome ?? null) : null) || item.login || null,
+            }));
             const maeDados = {
                 protocolo: protocoloDe(ano, inicio),
                 cliente_id: null, contrato_id: null, login: null,
@@ -489,6 +642,9 @@ function criarGrupos({ db, sse = null, agora = () => Date.now(), popPorId = null
                 status: 'aberta', em_aberto: true,
                 responsavel_id: null, responsavel_nome: null,
                 os_ids: [], eh_grupo: true, grupo_id: null,
+                estado_grupo: planoFilhas.length ? 'montando' : 'completo',
+                _filhas_plano: planoFilhas.length ? planoFilhas : null,
+                trava_id: travaId,
                 grupo: infoGrupo, filhas_ids: filhasIds,
                 solucao: null, motivo_cancelamento: null,
                 criada_por: autor, criada_em: criada, atualizada_em: criada, encerrada_em: null,
@@ -496,60 +652,33 @@ function criarGrupos({ db, sse = null, agora = () => Date.now(), popPorId = null
             };
             tx.set(contRef, { ultimo: novoUltimo, atualizado_em: criada });
             tx.set(maeRef, maeDados);
+            tx.set(travaRef, {
+                ocorrencia_id: maeId,
+                por: porBruto,
+                alvo: alvoCanonico,
+                pop_id: maePop?.docId ?? null,
+                criada_em: criada,
+            });
             tx.set(maeRef.collection(SUB_EVENTOS).doc(`e${criadaMs}-aberta`), {
                 tipo: 'aberta', para: 'aberta', texto: null,
                 grupo: { por: infoGrupo.por, alvo: infoGrupo.alvo, filhas_criadas: aCriar.length, ignoradas_duplicadas: ignoradasDuplicadas },
                 por: autor, em: criada,
             });
-            return { repetido: false, dados: maeDados, inicio };
+            return { repetido: false, dados: maeDados };
         });
 
         if (txRes.repetido) return montarRepetido(txRes.dados);
 
-        // Grava as filhas em lotes de ate 200 (400 escritas por batch <= 500 do Firestore).
-        const filhasCriadas = [];
-        for (let offset = 0; offset < aCriar.length; offset += LOTE_BATCH) {
-            const batch = db.batch();
-            const fatia = aCriar.slice(offset, offset + LOTE_BATCH);
-            for (let j = 0; j < fatia.length; j++) {
-                const idx = offset + j;
-                const item = fatia[j];
-                const fid = filhasIds[idx];
-                const fRef = col().doc(fid);
-                const nomeCli = item.cliente_id ? (clientesMap.get(item.cliente_id)?.nome ?? null) : null;
-                const fDados = {
-                    protocolo: protocoloDe(ano, txRes.inicio + 1 + idx),
-                    cliente_id: item.cliente_id,
-                    contrato_id: item.contrato_id,
-                    login: item.login,
-                    tipo: tipo.id, setor, origem, prioridade, classificacoes, descricao,
-                    obs_interna: obsInterna,
-                    contato: { nome: nomeCli || item.login || null, telefone: null },
-                    conversa_numero: null,
-                    pop_id: item.pop_id,
-                    pop: item.pop,
-                    prazo_em: prazo,
-                    status: 'aberta', em_aberto: true,
-                    responsavel_id: null, responsavel_nome: null,
-                    os_ids: [], eh_grupo: false, grupo_id: maeId,
-                    solucao: null, motivo_cancelamento: null,
-                    criada_por: autor, criada_em: criada, atualizada_em: criada, encerrada_em: null,
-                    legado: null, versao: 1,
-                };
-                batch.set(fRef, fDados);
-                batch.set(fRef.collection(SUB_EVENTOS).doc(`e${criadaMs}-aberta`), {
-                    tipo: 'aberta', para: 'aberta', texto: null, grupo_id: maeId, por: autor, em: criada,
-                });
-                filhasCriadas.push(resumoFilha(fid, fDados));
-            }
-            await batch.commit();
-        }
+        // Grava as filhas em lotes de ate 200 (400 escritas <= 500) e so marca `completo` depois do ultimo batch.
+        const novasMap = await gravarFilhasFaltantes(maeRef, txRes.dados);
+        const maeFinal = { ...txRes.dados, estado_grupo: 'completo', _filhas_plano: null };
+        const filhasCriadas = filhasIds.filter((fid) => novasMap.has(fid)).map((fid) => resumoFilha(fid, novasMap.get(fid)));
 
         avisar();
         return {
             ok: true,
             repetido: false,
-            ocorrencia: publico(maeId, txRes.dados, agora()),
+            ocorrencia: publico(maeId, maeFinal, agora()),
             resumo: {
                 total_afetados: afetados.length,
                 filhas_criadas: filhasCriadas.length,
@@ -560,11 +689,12 @@ function criarGrupos({ db, sse = null, agora = () => Date.now(), popPorId = null
     }
 
     /**
-     * Encerra a ocorrencia mae (validando versao e status) e fecha em lote todas
-     * as filhas ainda em aberto com a mesma solucao/motivo. Filhas ja encerradas
-     * ou canceladas ficam intactas.
+     * Encerra em lote as filhas ainda abertas (conferindo versao, em_aberto, TRANSICOES
+     * e escopo de POP em transacao por filha) e fecha a mae por ultimo. Retry idempotente:
+     * se a mae ja estiver encerrada com lote, pula a transacao dela e so varre as filhas
+     * que ainda estiverem abertas.
      */
-    async function encerrarEmLote(id, corpo = {}, ator = null) {
+    async function encerrarEmLote(id, corpo = {}, ator = null, { podePop = () => true, restrito = false } = {}) {
         exigirVersao(corpo);
         const solucao = texto(corpo.solucao ?? corpo.motivo, 2000);
         if (solucao.length < 3) {
@@ -575,32 +705,27 @@ function criarGrupos({ db, sse = null, agora = () => Date.now(), popPorId = null
         const quando = new Date(agoraMs).toISOString();
         const autor = quem(ator);
 
-        const maeAtualizada = await db.runTransaction(async (tx) => {
-            const d = await tx.get(maeRef);
-            if (!d.exists) throw erro(404, 'nao_encontrado', 'Ocorrencia nao encontrada');
-            const atual = d.data() || {};
-            if (corpo.versao !== Number(atual.versao ?? 0)) {
-                throw erro(409, 'versao', 'Alguem mudou esta ocorrencia agora. Recarregue e confira.', { atual: publico(d.id, atual, agora()) });
+        const maeSnap = await maeRef.get();
+        if (!maeSnap.exists) throw erro(404, 'nao_encontrado', 'Ocorrencia nao encontrada');
+        const maeInicial = maeSnap.data() || {};
+        if (restrito && !podePop(popDaOcorrencia(maeInicial))) {
+            throw erro(403, 'pop_negado', 'POP fora do seu acesso');
+        }
+        if (!maeInicial.eh_grupo) {
+            throw erro(409, 'nao_eh_grupo', 'Esta ocorrencia nao e uma ocorrencia de grupo');
+        }
+
+        const maeJaEncerradaLote = maeInicial.status === 'encerrada' && maeInicial.encerrada_em_lote === true;
+        if (!maeJaEncerradaLote) {
+            if (corpo.versao !== Number(maeInicial.versao ?? 0)) {
+                throw erro(409, 'versao', 'Alguem mudou esta ocorrencia agora. Recarregue e confira.', { atual: publico(maeRef.id, maeInicial, agora()) });
             }
-            if (!atual.eh_grupo) {
-                throw erro(409, 'nao_eh_grupo', 'Esta ocorrencia nao e uma ocorrencia de grupo');
-            }
-            if (!(TRANSICOES[atual.status] || []).includes('encerrada')) {
-                throw erro(409, 'transicao_invalida', `De "${atual.status}" nao vai para "encerrada"`, {
-                    de: atual.status, para: 'encerrada', permitidas: TRANSICOES[atual.status] || [],
+            if (!(TRANSICOES[maeInicial.status] || []).includes('encerrada')) {
+                throw erro(409, 'transicao_invalida', `De "${maeInicial.status}" nao vai para "encerrada"`, {
+                    de: maeInicial.status, para: 'encerrada', permitidas: TRANSICOES[maeInicial.status] || [],
                 });
             }
-            const mudar = {
-                status: 'encerrada', em_aberto: false, solucao,
-                encerrada_em: quando, atualizada_em: quando,
-                versao: Number(atual.versao ?? 0) + 1,
-            };
-            tx.update(maeRef, mudar);
-            tx.set(maeRef.collection(SUB_EVENTOS).doc(`e${agoraMs}-status-${mudar.versao}`), {
-                tipo: 'status', de: atual.status, para: 'encerrada', texto: solucao, lote: true, por: autor, em: quando,
-            });
-            return { ...atual, ...mudar };
-        });
+        }
 
         // Le as filhas paginando com `where` + `limit` (indice automatico em `grupo_id`).
         const filhasDocs = [];
@@ -616,38 +741,107 @@ function criarGrupos({ db, sse = null, agora = () => Date.now(), popPorId = null
 
         const abertas = [];
         let jaFechadas = 0;
+        let foraDoEscopo = 0;
         for (const d of filhasDocs) {
             const dados = d.data() || {};
+            if (restrito && !podePop(popDaOcorrencia(dados))) {
+                foraDoEscopo++;
+                continue;
+            }
             if (dados.em_aberto === true) abertas.push({ id: d.id, ref: d.ref, dados });
             else jaFechadas++;
         }
 
-        // Fecha as filhas abertas em batches de ate 200 (400 escritas <= 500).
-        for (let offset = 0; offset < abertas.length; offset += LOTE_BATCH) {
-            const batch = db.batch();
-            const fatia = abertas.slice(offset, offset + LOTE_BATCH);
-            for (const f of fatia) {
-                const novaVersao = Number(f.dados.versao ?? 0) + 1;
-                batch.update(f.ref, {
+        // Fecha as filhas PRIMEIRO: transacao por filha conferindo versao, em_aberto e TRANSICOES.
+        let encerradas = 0;
+        let puladas = 0;
+        const encerrarFilha = async (f) => {
+            const versaoEsperada = Number(f.dados.versao ?? 0);
+            const resultado = await db.runTransaction(async (tx) => {
+                const snap = await tx.get(f.ref);
+                if (!snap.exists) return 'pulada';
+                const atual = snap.data() || {};
+                if (restrito && !podePop(popDaOcorrencia(atual))) return 'fora_do_escopo';
+                if (Number(atual.versao ?? 0) !== versaoEsperada) return 'pulada';
+                if (atual.em_aberto !== true) return 'pulada';
+                if (!(TRANSICOES[atual.status] || []).includes('encerrada')) return 'pulada';
+                const novaVersao = versaoEsperada + 1;
+                tx.update(f.ref, {
                     status: 'encerrada', em_aberto: false, solucao,
                     encerrada_em: quando, atualizada_em: quando,
                     versao: novaVersao, encerrada_em_lote: true,
                 });
-                batch.set(f.ref.collection(SUB_EVENTOS).doc(`e${agoraMs}-status-${novaVersao}`), {
-                    tipo: 'status', de: f.dados.status, para: 'encerrada',
+                tx.set(f.ref.collection(SUB_EVENTOS).doc(`e${agoraMs}-status-${novaVersao}`), {
+                    tipo: 'status', de: atual.status, para: 'encerrada',
                     texto: solucao, grupo_id: maeRef.id, lote: true, por: autor, em: quando,
                 });
-            }
-            await batch.commit();
+                return 'encerrada';
+            });
+            if (resultado === 'encerrada') encerradas++;
+            else if (resultado === 'fora_do_escopo') foraDoEscopo++;
+            else puladas++;
+        };
+
+        for (let offset = 0; offset < abertas.length; offset += LOTE_TX_ENCERRAR) {
+            const fatia = abertas.slice(offset, offset + LOTE_TX_ENCERRAR);
+            const resultados = await Promise.allSettled(fatia.map(encerrarFilha));
+            const erroFatia = resultados.find((r) => r.status === 'rejected');
+            if (erroFatia) throw erroFatia.reason;
+        }
+
+        // Fecha a mae POR ULTIMO; se ja estiver encerrada com lote, pula a transacao dela.
+        let maeAtualizada = maeInicial;
+        if (!maeJaEncerradaLote) {
+            maeAtualizada = await db.runTransaction(async (tx) => {
+                const d = await tx.get(maeRef);
+                if (!d.exists) throw erro(404, 'nao_encontrado', 'Ocorrencia nao encontrada');
+                const atual = d.data() || {};
+                if (atual.status === 'encerrada' && atual.encerrada_em_lote === true) {
+                    return atual;
+                }
+                if (corpo.versao !== Number(atual.versao ?? 0)) {
+                    throw erro(409, 'versao', 'Alguem mudou esta ocorrencia agora. Recarregue e confira.', { atual: publico(d.id, atual, agora()) });
+                }
+                if (!atual.eh_grupo) {
+                    throw erro(409, 'nao_eh_grupo', 'Esta ocorrencia nao e uma ocorrencia de grupo');
+                }
+                if (!(TRANSICOES[atual.status] || []).includes('encerrada')) {
+                    throw erro(409, 'transicao_invalida', `De "${atual.status}" nao vai para "encerrada"`, {
+                        de: atual.status, para: 'encerrada', permitidas: TRANSICOES[atual.status] || [],
+                    });
+                }
+                let travaRef = null;
+                let travaSnap = null;
+                if (atual.trava_id) {
+                    travaRef = db.collection(TRAVAS_GRUPO).doc(String(atual.trava_id));
+                    travaSnap = await tx.get(travaRef);
+                }
+                const mudar = {
+                    status: 'encerrada', em_aberto: false, solucao,
+                    encerrada_em: quando, atualizada_em: quando,
+                    versao: Number(atual.versao ?? 0) + 1,
+                    encerrada_em_lote: true,
+                };
+                tx.update(maeRef, mudar);
+                if (travaRef && travaSnap?.exists && travaSnap.data()?.ocorrencia_id === maeRef.id) {
+                    tx.delete(travaRef);
+                }
+                tx.set(maeRef.collection(SUB_EVENTOS).doc(`e${agoraMs}-status-${mudar.versao}`), {
+                    tipo: 'status', de: atual.status, para: 'encerrada', texto: solucao, lote: true, por: autor, em: quando,
+                });
+                return { ...atual, ...mudar };
+            });
         }
 
         avisar();
         return {
             ok: true,
             ocorrencia: publico(maeRef.id, maeAtualizada, agora()),
-            encerradas: abertas.length,
+            encerradas,
             ja_fechadas: jaFechadas,
-            total_filhas: abertas.length + jaFechadas,
+            puladas,
+            fora_do_escopo: foraDoEscopo,
+            total_filhas: encerradas + jaFechadas + puladas + foraDoEscopo,
         };
     }
 
@@ -656,5 +850,5 @@ function criarGrupos({ db, sse = null, agora = () => Date.now(), popPorId = null
 
 module.exports = {
     criarGrupos, legadoDesligado, rotaLegadoBloqueada,
-    TETO_FILHAS_PADRAO, LOTE_BATCH, POR_VALIDOS,
+    TETO_FILHAS_PADRAO, LOTE_BATCH, POR_VALIDOS, TRAVAS_GRUPO,
 };
