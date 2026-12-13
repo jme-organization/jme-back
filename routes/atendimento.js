@@ -26,6 +26,8 @@ const { resolverAcesso } = require('../config/papeis');
 const CFG = require('../services/atendimento/config');
 const OC = require('../services/atendimento/ocorrencias');
 const OS = require('../services/atendimento/os');
+// Fatia E4: retrato da ONU na abertura da OS de reparo (so leitura, com prazo no servico da OS).
+const { criarDiagnosticoOs } = require('../services/osDiagnostico');
 
 module.exports = function setupAtendimentoRoutes(app, ctx) {
     const servico = () => OC.criarOcorrencias({ db: ctx.db, sse: ctx.sseService, popPorId: popRede.popPorId });
@@ -148,7 +150,7 @@ module.exports = function setupAtendimentoRoutes(app, ctx) {
 
     // ── ordens de servico (fatia E2) ──
     // Nada aqui escreve na rede, manda WhatsApp ou fala com o SGP: so registra.
-    const os = () => OS.criarOs({ db: ctx.db, sse: ctx.sseService, popPorId: popRede.popPorId });
+    const os = () => OS.criarOs({ db: ctx.db, sse: ctx.sseService, popPorId: popRede.popPorId, diagnosticar: criarDiagnosticoOs({ db: ctx.db }) });
     const restritoDe = (req) => escopo.filtroDePop(req) !== null;
     const podePopDe = (req) => (pop) => !restritoDe(req) || (pop !== null && escopo.popPermitido(req, pop));
     // Despacho (os.despachar) ou acesso total mexe em qualquer OS do POP; quem so
@@ -165,6 +167,23 @@ module.exports = function setupAtendimentoRoutes(app, ctx) {
             const r = await os().gerar(req.params.id, req.body || {}, req.ator, { podePop: podePopDe(req), ...(await conferirPessoasDe(req)) });
             responder(req, res, r, r.repetido ? 200 : 201);
         } catch (e) { tratar(res, e, 'os-gerar'); }
+    });
+
+    // ── fatia E4: atalhos que criam ocorrencia + OS numa transacao ──
+    // OS de instalacao do contrato (o wizard A2 usa o mesmo servico; aqui e o "gerar depois").
+    app.post('/api/atendimento/contratos/:id/instalacao', async (req, res) => {
+        try {
+            const r = await os().gerarInstalacao(req.params.id, req.body || {}, req.ator, { podePop: podePopDe(req), ...(await conferirPessoasDe(req)) });
+            responder(req, res, r, r.repetido ? 200 : 201);
+        } catch (e) { tratar(res, e, 'os-instalacao'); }
+    });
+    // OS de retirada a partir do recolhimento da A1 (POP do contrato do recolhimento, no servico).
+    app.post('/api/atendimento/recolhimentos/:id/os', async (req, res) => {
+        try {
+            const r = await os().gerarRecolhimento(req.params.id, req.body || {}, req.ator, { podePop: podePopDe(req), ...(await conferirPessoasDe(req)) });
+            req.alvoAuditoria = { ...alvoOs(r.os), recolhimento: String(req.params.id) };
+            res.status(r.repetido ? 200 : 201).json(r);
+        } catch (e) { tratar(res, e, 'os-recolhimento'); }
     });
 
     app.get('/api/atendimento/os', async (req, res) => {
@@ -258,6 +277,10 @@ module.exports = function setupAtendimentoRoutes(app, ctx) {
             const exigirMembro = !escopo.temPermissao(req.acesso, 'os.ver') && !despacha(req);
             res.json(await os().fotos(req.params.id, { ator: req.ator, exigirMembro }));
         } catch (e) { tratar(res, e, 'os-fotos'); }
+    });
+    app.post('/api/atendimento/os/:id/fotos/revisao', async (req, res) => {
+        try { responder(req, res, await os().revisarFotos(req.params.id, req.body || {}, req.ator)); }
+        catch (e) { tratar(res, e, 'os-foto-revisao'); }
     });
     app.post('/api/atendimento/os/:id/fotos/:foto/remover', async (req, res) => {
         try {

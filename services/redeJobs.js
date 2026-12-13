@@ -90,6 +90,8 @@ async function gravar(job) {
     try {
         const doc = {};
         for (const k of CAMPOS) doc[k] = job[k] ?? null;
+        // Fatia E4: a OS de onde a acao saiu (so incluido quando ha OS).
+        if (job.os_id) doc.os_id = job.os_id;
         await db.collection(COLECAO).doc(job.id).set(doc, { merge: true });
     } catch (e) {
         console.error('⚠️ REDE: falhou gravando job no Firestore:', e?.message || e);
@@ -109,8 +111,12 @@ async function transicao(job, estado, extra = {}) {
 
 function publico(job) {
     if (!job) return null;
-    const { id, tipo, estado, contratoId, login, pop, motivo, criadoEm, terminadoEm, duracaoMs, mensagem, resultado, antes, depois, usuario_nome } = job;
-    return { id, tipo, estado, contratoId, login, pop, motivo, criadoEm, terminadoEm, duracaoMs, mensagem, resultado: resultado ?? null, antes: antes ?? null, depois: depois ?? null, usuario_nome: usuario_nome ?? null };
+    const { id, tipo, estado, contratoId, login, pop, motivo, criadoEm, terminadoEm, duracaoMs, mensagem, resultado, antes, depois, usuario_nome, os_id: osId } = job;
+    return {
+        id, tipo, estado, contratoId, login, pop, motivo, criadoEm, terminadoEm, duracaoMs, mensagem,
+        resultado: resultado ?? null, antes: antes ?? null, depois: depois ?? null, usuario_nome: usuario_nome ?? null,
+        ...(osId ? { os_id: osId } : {}),
+    };
 }
 
 /**
@@ -192,9 +198,10 @@ async function criar(tipo, campos, executar) {
  * de chegar aqui). Confirmado = a sessao antiga sumiu do RADIUS; se uma nova
  * aparece, "reconectou". A antiga ainda la no fim do prazo = nao_confirmado.
  */
-function derrubar({ contratoId, login, pop = null, motivo = null, sessaoAntes, chave, ip = null, sessao = null, usuario_id = null, usuario_nome = null }) {
+function derrubar({ contratoId, login, pop = null, motivo = null, sessaoAntes, chave, ip = null, sessao = null, usuario_id = null, usuario_nome = null, os_id = null }) {
     return criar('derrubar', {
         contratoId, login, pop, motivo, chave, ip, sessao, usuario_id, usuario_nome,
+        ...(os_id ? { os_id } : {}),
         hash: hashDoPedido('derrubar', { contratoId, login }),
         antes: sessaoAntes ? { sessao: sessaoAntes } : null,
     }, executarDerrubar);
@@ -257,9 +264,10 @@ async function confirmarQueda(job) {
  * limpar. Depois: relê o servico, compara o MAC e confere que NADA mais mudou;
  * com `derrubarDepois`, derruba a sessao uma vez (para o MAC novo valer).
  */
-function trocarMac({ contratoId, login, pop = null, motivo, servicoAntes, macNovo, derrubarDepois = true, chave, ip = null, sessao = null, usuario_id = null, usuario_nome = null }) {
+function trocarMac({ contratoId, login, pop = null, motivo, servicoAntes, macNovo, derrubarDepois = true, chave, ip = null, sessao = null, usuario_id = null, usuario_nome = null, os_id = null }) {
     return criar('mac', {
         contratoId, login, pop, motivo, chave, ip, sessao, usuario_id, usuario_nome,
+        ...(os_id ? { os_id } : {}),
         hash: hashDoPedido('mac', { contratoId, login, macNovo, derrubarDepois }),
         servicoId: servicoAntes?.id ?? null,
         antes: { servico: servicoAntes || null },

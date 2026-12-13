@@ -18,7 +18,6 @@ const { getCicloStatusParaCliente } = require('../services/statusService');
 const CLIENTE = { nome: 'Ana', base_id: 1, dia_vencimento: 10, status: 'pendente', plano: 'Fibra R$ 60', cpf: '111', sgp_contrato: 10 };
 const CICLO = getCicloStatusParaCliente(CLIENTE).docId;            // ciclo de status hoje
 const SEGUINTE = sync.cicloSeguinte(CICLO);
-const ANTERIOR = sync.cicloAnterior(CICLO);
 const competencia = (ciclo) => `${ciclo.slice(3)}-${ciclo.slice(0, 2)}`;
 const vencimento = (ciclo) => `${competencia(ciclo)}-10`;
 
@@ -313,36 +312,34 @@ describe('conciliacao Efi', () => {
 });
 
 describe('conciliacao parada', () => {
-    const vencida = () => {
-        const doc = carne([ANTERIOR]);
-        doc.parcelas[0].vencimento = '2020-01-10';
-        return doc;
-    };
+    const AGORA = new Date('2026-06-15T12:00:00-03:00').getTime();
+    const agora = () => AGORA;
+    const vencida = () => carne(['06-2026']);
     const efi = efiFalsa({});
 
     test('parcela vencida e ultima conferencia velha: um alerta, sem duplicar', async () => {
-        const db = base({ 'efi_carnes/k1': vencida(), 'config/efi_conciliacao': { ultima_em: new Date(Date.now() - 3 * 3600e3).toISOString() } });
-        const r1 = await conciliacao.verificarParada(db, deps(efi));
+        const db = base({ 'efi_carnes/k1': vencida(), 'config/efi_conciliacao': { ultima_em: new Date(AGORA - 3 * 3600e3).toISOString() } });
+        const r1 = await conciliacao.verificarParada(db, deps(efi, { agora }));
         assert.deepStrictEqual(r1, { parada: true, alertaNovo: true });
-        const r2 = await conciliacao.verificarParada(db, deps(efi));
+        const r2 = await conciliacao.verificarParada(db, deps(efi, { agora }));
         assert.deepStrictEqual(r2, { parada: true, alertaNovo: false });
         const alertas = db.caminhos('alertas_efi').map(c => db.ler(c));
         assert.strictEqual(alertas.length, 1);
         assert.strictEqual(alertas[0].tipo, 'conciliacao_parada');
         // Resolvido o alerta, a proxima parada abre outro.
         await db.doc(db.caminhos('alertas_efi')[0]).update({ resolvido: true });
-        assert.deepStrictEqual(await conciliacao.verificarParada(db, deps(efi)), { parada: true, alertaNovo: true });
+        assert.deepStrictEqual(await conciliacao.verificarParada(db, deps(efi, { agora })), { parada: true, alertaNovo: true });
     });
 
     test('conferencia recente: sem alerta', async () => {
-        const db = base({ 'efi_carnes/k1': vencida(), 'config/efi_conciliacao': { ultima_em: new Date(Date.now() - 30 * 60e3).toISOString() } });
-        assert.deepStrictEqual(await conciliacao.verificarParada(db, deps(efi)), { parada: false });
+        const db = base({ 'efi_carnes/k1': vencida(), 'config/efi_conciliacao': { ultima_em: new Date(AGORA - 30 * 60e3).toISOString() } });
+        assert.deepStrictEqual(await conciliacao.verificarParada(db, deps(efi, { agora })), { parada: false });
         assert.deepStrictEqual(db.caminhos('alertas_efi'), []);
     });
 
     test('nada vencido: sem alerta mesmo sem conferencia', async () => {
-        const db = base({ 'efi_carnes/k1': carne([SEGUINTE]) });
-        assert.deepStrictEqual(await conciliacao.verificarParada(db, deps(efi)), { parada: false });
+        const db = base({ 'efi_carnes/k1': carne(['07-2026']) });
+        assert.deepStrictEqual(await conciliacao.verificarParada(db, deps(efi, { agora })), { parada: false });
     });
 });
 

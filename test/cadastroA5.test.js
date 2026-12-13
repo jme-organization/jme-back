@@ -310,6 +310,24 @@ describe('A5 — comodato', () => {
         assert.strictEqual((await erro(svc.devolver('100', r.item.id, { chave: 'dev-0000003', versao: 3 }, ATOR))).status, 404, 'item de outro contrato');
     });
 
+    test('data_entrega e devolvido_em usam a data em BRT (22h BRT = mesmo dia, nao o dia seguinte em UTC)', async () => {
+        // 2026-12-06 22:00 BRT = 2026-12-07 01:00 UTC
+        const noiteBrt = Date.parse('2026-12-07T01:00:00Z');
+        const svcNoite = criarComodato({ db, agora: () => noiteBrt });
+        const cadNoite = criarCadastro({ db, agora: () => noiteBrt, alertar: async () => {} });
+
+        const r1 = await svcNoite.registrar('110', item({ chave: 'brt-0000001', serial: 'BRT00000001' }), ATOR);
+        assert.strictEqual(r1.item.data_entrega, '2026-12-06');
+        const rec = await svcNoite.recolher('110', r1.item.id, { chave: 'brt-rec-001', versao: 1 }, ATOR);
+        await cadNoite.concluirRecolhimento(rec.recolhimento.id, { nota: 'noite', comodato_devolvido: true }, ATOR);
+        assert.strictEqual(db._doc('cad_comodato', r1.item.id).devolvido_em, '2026-12-06');
+
+        const r2 = await svcNoite.registrar('110', item({ chave: 'brt-0000002', serial: 'BRT00000002' }), ATOR);
+        assert.strictEqual(r2.item.data_entrega, '2026-12-06');
+        const dev = await svcNoite.devolver('110', r2.item.id, { chave: 'brt-dev-001', versao: 1 }, ATOR);
+        assert.strictEqual(dev.item.devolvido_em, '2026-12-06');
+    });
+
     test('cancelamento: a previa mostra o comodato e o recolhimento leva os itens', async () => {
         const r = await svc.registrar('110', item(), ATOR);
         const sim = await cad.simularCancelamento('110');

@@ -226,7 +226,14 @@ function corpoDeNovo(req, { criar = false } = {}) {
 }
 // Revisao 2 do PR #76, item 1: nas rotas do cadastro a auditoria grava o corpo
 // NORMALIZADO (so campos conhecidos), nunca o req.body cru.
-const corpoNovoAuditoria = (req) => require('../services/cadastro/novoCliente').corpoParaAuditoria(req.body || {});
+const corpoNovoAuditoria = (req) => {
+    const base = require('../services/cadastro/novoCliente').corpoParaAuditoria(req.body || {});
+    // Fatia E4: o pedido de OS de instalacao do wizard (so quando veio e OS_ENABLED ligada).
+    const OS = require('../services/atendimento/os');
+    const inst = req.body?.instalacao;
+    if (!OS.ligado() || inst === undefined || inst === null || inst === false) return base;
+    return { ...base, instalacao: inst === true ? true : OS.corpoParaAuditoria('instalacao', inst && typeof inst === 'object' ? inst : {}) };
+};
 const CAMPOS_AUDITORIA_CADASTRO = ['para', 'motivo_id', 'versao', 'observacao', 'confirmacao', 'remover_onu', 'abrir_recolhimento',
     'cancelar_parcelas_efi', 'campo', 'valor', 'estado', 'nota', 'descricao', 'ativo', 'chave', 'comodato_devolvido', 'motivo'];
 function corpoCadastroAuditoria(req) {
@@ -558,6 +565,14 @@ const TABELA = [
     ['POST', ['/api/atendimento/ocorrencias/:id/os'], 'os.despachar', { ...ATD_OCORRENCIA, validar: corpoDeAtendimento({ chave: true }), corpoAuditoria: corpoOs('gerar') }],
     // Lista: o handler recorta pelos POPs de quem pede (pop_id gravado na OS).
     ['GET', ['/api/atendimento/os'], 'os.ver'],
+    // Fatia E4: ocorrencia + OS numa transacao. Instalacao: POP do NOSSO contrato na
+    // porta. Recolhimento: POP do contrato do recolhimento, conferido no servico (404).
+    ['POST', ['/api/atendimento/contratos/:id/instalacao'], 'os.despachar', {
+        popRede: 'cad_contrato', alvo: alvoCadContrato, chaveAlvo: ['contrato'], validar: corpoDeAtendimento({ chave: true }), corpoAuditoria: corpoOs('instalacao'),
+    }],
+    ['POST', ['/api/atendimento/recolhimentos/:id/os'], 'os.despachar', {
+        alvo: (p) => ({ recolhimento: p.id ?? null }), chaveAlvo: ['recolhimento'], validar: corpoDeAtendimento({ chave: true }), corpoAuditoria: corpoOs('recolhimento'),
+    }],
     // Minhas OS do dia: as do usuario logado (tecnico ou auxiliar), recortadas pelo POP.
     ['GET', ['/api/atendimento/os/minhas'], 'os.executar'],
     // Quem pode ser escalado (id, nome, papel): so para quem despacha. Antes de /os/:id.
@@ -576,6 +591,10 @@ const TABELA = [
     ['POST', ['/api/atendimento/os/:id/checklist'], 'os.executar', { ...ATD_OS, validar: corpoDeAtendimento({ versao: true }), corpoAuditoria: corpoOs('checklist') }],
     ['POST', ['/api/atendimento/os/:id/fotos'], 'os.executar', { ...ATD_OS, validar: corpoDeFotoOs, corpoAuditoria: corpoOs('foto') }],
     ['GET', ['/api/atendimento/os/:id/fotos'], ['os.ver', 'os.executar', 'os.despachar'], { popRede: 'atd_os' }],
+    // Revisar fotos dispensadas (armazenamento fora na conclusao): so quem despacha.
+    ['POST', ['/api/atendimento/os/:id/fotos/revisao'], 'os.despachar', {
+        ...ATD_OS, validar: corpoDeAtendimento({ versao: true }), corpoAuditoria: corpoOs('foto_revisao'),
+    }],
     // Remover foto (errada): so quem despacha; soft delete, com o metadado antes/depois.
     ['POST', ['/api/atendimento/os/:id/fotos/:foto/remover'], 'os.despachar', {
         ...ATD_OS, validar: corpoDeAtendimento(), corpoAuditoria: corpoOs('foto_remover'),
