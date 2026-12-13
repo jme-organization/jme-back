@@ -99,6 +99,48 @@ function projecaoCobranca(efeito, cob, { agoraISO, motivo, contratoStatus, contr
 
 const alertaPadrao = (evento, texto) => require('../alertaService').notificar(evento, texto);
 
+/**
+ * Concluir um recolhimento DENTRO de uma transacao (so LE aqui; devolve
+ * `gravar(tx)`). Usado pela rota da A1 (concluirRecolhimento) e pela OS de
+ * retirada da fase E4 (services/atendimento/os.js, concluir): a MESMA regra.
+ *   - `devolver`: true = devolve os itens de comodato do recolhimento que ainda
+ *     estao fora; lista de ids = so esses (cada um TEM que ser do recolhimento);
+ *     false = o comodato nao muda (quem recolhe confirma o que voltou).
+ *   - `extra`: campos a mais no recolhimento (ex.: a OS que fechou).
+ */
+async function prepararConclusaoRecolhimento(db, ler, ref, { nota = null, devolver = false, ator = null, quando, extra = {} } = {}) {
+    const d = await ler(ref);
+    if (!d.exists) throw new ErroCadastro(404, { erro: 'Recolhimento nao encontrado' });
+    const rec = d.data() || {};
+    if (rec.estado !== 'aberto') throw new ErroCadastro(409, { erro: 'Recolhimento ja concluido', codigo: 'ja_concluido' });
+    let alvo = rec;
+    if (Array.isArray(devolver)) {
+        const doRec = new Set((Array.isArray(rec.comodato_ids) ? rec.comodato_ids : []).map(String));
+        const fora = devolver.map(String).filter((x) => !doRec.has(x));
+        if (fora.length) throw new ErroCadastro(400, { erro: 'Equipamento que nao e deste recolhimento', codigo: 'comodato_de_outro_recolhimento', itens: fora.slice(0, 10) });
+        alvo = { ...rec, comodato_ids: [...new Set(devolver.map(String))] };
+    }
+    const querDevolver = devolver === true || (Array.isArray(devolver) && devolver.length > 0);
+    const dev = querDevolver
+        ? await require('./comodato').prepararDevolucaoDoRecolhimento(db, ler, alvo, String(ref.id), { ator, quando })
+        : null;
+    const mudanca = {
+        estado: 'concluido', concluido_em: quando, concluido_por: ator?.nome || ator?.id || 'painel',
+        nota: typeof nota === 'string' ? nota.trim().slice(0, 300) || null : null,
+        ...(dev ? { comodato_devolvidos: dev.ids } : {}),
+        ...extra,
+    };
+    return {
+        mudanca,
+        devolvidos: dev ? dev.ids : [],
+        gravar: (tx) => {
+            tx.set(ref, mudanca, { merge: true });
+            if (dev) dev.gravar(tx);
+        },
+        dados: { id: String(ref.id), ...rec, ...mudanca },
+    };
+}
+
 function criarCadastro({ db, ponte = null, subst = null, disjuntor = null, sse = null, agora = () => Date.now(), alertar = alertaPadrao } = {}) {
     const col = (n) => db.collection(n);
     const agoraISO = () => new Date(agora()).toISOString();
@@ -673,20 +715,9 @@ function criarCadastro({ db, ponte = null, subst = null, disjuntor = null, sse =
         const ref = col(M.COLECOES.recolhimentos).doc(String(id));
         const quando = agoraISO();
         return db.runTransaction(async (tx) => {
-            const ler = (x) => tx.get(x);
-            const d = await ler(ref);
-            if (!d.exists) throw new ErroCadastro(404, { erro: 'Recolhimento nao encontrado' });
-            if (d.data()?.estado !== 'aberto') throw new ErroCadastro(409, { erro: 'Recolhimento ja concluido', codigo: 'ja_concluido' });
-            const dev = devolver === true
-                ? await require('./comodato').prepararDevolucaoDoRecolhimento(db, ler, d.data(), String(id), { ator, quando })
-                : null;
-            const mudanca = {
-                estado: 'concluido', concluido_em: quando, concluido_por: quem(ator), nota: typeof nota === 'string' ? nota.trim().slice(0, 300) || null : null,
-                ...(dev ? { comodato_devolvidos: dev.ids } : {}),
-            };
-            tx.set(ref, mudanca, { merge: true });
-            if (dev) dev.gravar(tx);
-            return { id: String(id), ...d.data(), ...mudanca };
+            const p = await prepararConclusaoRecolhimento(db, (x) => tx.get(x), ref, { nota, devolver: devolver === true, ator, quando });
+            p.gravar(tx);
+            return p.dados;
         });
     }
 
@@ -696,4 +727,4 @@ function criarCadastro({ db, ponte = null, subst = null, disjuntor = null, sse =
     };
 }
 
-module.exports = { criarCadastro, ErroCadastro, statusDeVolta, projecaoCobranca, bloqueioEhNosso };
+module.exports = { criarCadastro, ErroCadastro, prepararConclusaoRecolhimento, statusDeVolta, projecaoCobranca, bloqueioEhNosso };
