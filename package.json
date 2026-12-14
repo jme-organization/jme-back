@@ -15,7 +15,7 @@
   "author": "",
   "license": "UNLICENSED",
   "dependencies": {
-    "@anthropic-ai/sdk": "^1.17.0",
+    "@anthropic-ai/sdk": "^1.20.0",
     "@whiskeysockets/baileys": "7.0.0-rc14",
     "archiver": "^7.0.1",
     "cors": "^2.8.6",
