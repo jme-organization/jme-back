@@ -16,7 +16,7 @@
   "license": "UNLICENSED",
   "dependencies": {
     "@anthropic-ai/sdk": "^1.17.0",
-    "@whiskeysockets/baileys": "7.0.0-rc14",
+    "@whiskeysockets/baileys": "7.2.1",
     "archiver": "^7.0.1",
     "cors": "^2.8.6",
     "dotenv": "^17.3.1",
